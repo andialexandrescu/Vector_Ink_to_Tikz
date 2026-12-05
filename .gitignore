@@ -1,0 +1,9 @@
+data/finetuning/pdf/*
+data/finetuning/inkml/*
+data/finetuning/tex/*
+
+!data/finetuning/pdf/.gitkeep
+!data/finetuning/inkml/.gitkeep
+!data/finetuning/tex/.gitkeep
+
+.env
