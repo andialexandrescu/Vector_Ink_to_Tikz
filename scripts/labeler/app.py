@@ -6,9 +6,8 @@ import sys
 import subprocess
 import tempfile
 import hashlib
-from flask import (Flask, jsonify, render_template, request,
-                   send_file, abort)
-import pymupdf
+from flask import (Flask, jsonify, render_template, request, send_file, abort) # type: ignore
+import pymupdf # type: ignore
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -100,7 +99,6 @@ def _page_size(pdf_path: Path):
     return [r.width, r.height]
 
 def _pdf_ink_bbox(pdf_path: Path):
-    import pymupdf
     doc = pymupdf.open(pdf_path)
     page = doc[0]
     drawings = page.get_drawings()

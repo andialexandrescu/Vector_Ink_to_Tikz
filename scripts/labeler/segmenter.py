@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import List
 import re
 import xml.etree.ElementTree as ET
-import numpy as np
+import numpy as np # type: ignore
 
 INKML_NS = "http://www.w3.org/2003/InkML"
 _Q = lambda tag: f"{{{INKML_NS}}}{tag}"

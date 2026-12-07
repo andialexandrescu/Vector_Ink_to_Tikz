@@ -5,9 +5,9 @@ from email.parser import BytesParser
 from email.policy import default
 from pathlib import Path
 
-import msal
+import msal # type: ignore
 import requests
-from dotenv import load_dotenv
+from dotenv import load_dotenv # type: ignore
 
 load_dotenv()
 CLIENT_ID = os.getenv("ONENOTE_CLIENT_ID")
