@@ -6,4 +6,10 @@ data/finetuning/tex/*
 !data/finetuning/inkml/.gitkeep
 !data/finetuning/tex/.gitkeep
 
+scripts/labeler/__pycache__/*
+scripts/labeler/cache/*
+scripts/labeler/labels/*
+
+notebooks/output/*
+
 .env
