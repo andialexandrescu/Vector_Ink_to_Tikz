@@ -109,7 +109,7 @@
 
     #status { color: #aaa; font-size: 12px; }
 
-        #draw-layer {
+    #draw-layer {
       position: absolute; left: 0; top: 0; pointer-events: none;
       z-index: 10;
     }
@@ -127,7 +127,7 @@
       padding: 0 6px;
     }
     .delete-btn:hover { color: #f00; }
-        .render-btn {
+    .render-btn {
       background: #eef; border: 1px solid #aac; border-radius: 3px;
       cursor: pointer; font-size: 10px; padding: 2px 6px; color: #336;
       float: right;
@@ -161,7 +161,9 @@
   <label>t-gap <input id="time-gap" type="number" value="1.5" step="0.5"
                       min="0.1" style="width:55px"></label>
   <button id="link-btn" class="primary" disabled>Link selected</button>
+  <button id="link-custom-btn" class="primary" disabled>Link custom target</button>
   <button id="link-text-btn" class="primary" disabled>Link text</button>
+  <button id="auto-label-btn" class="primary" style="background:#6a0dad; border-color:#6a0dad;">AI Auto-Label</button>
   <button id="save-btn" class="primary">Save labels</button>
   <button id="clear-sel-btn">Clear selection</button>
   <span id="status"></span>
@@ -184,6 +186,17 @@
 
   <div id="tex-pane">
     <div class="pane-title">TeX blocks</div>
+    <div class="custom-box" style="padding: 10px; background: #e8f4ff; border-bottom: 2px solid #bce; display: flex; flex-direction: column; gap: 8px;">
+      <div style="display: flex; gap: 8px; align-items: center;">
+        <label style="font-weight: bold; font-size: 12px;">Target type:</label>
+        <select id="custom-type" style="padding: 4px; font-size: 12px; border: 1px solid #aac; border-radius: 4px;">
+          <option value="TEXT">TEXT (OCR Placeholder)</option>
+          <option value="MATH">MATH (pix2tex Placeholder)</option>
+          <option value="STRUCTURE">STRUCTURE (Raw TikZ)</option>
+        </select>
+      </div>
+      <textarea id="custom-target" placeholder="e.g., <TEXT_1> or \draw[->] (n1) -- (n2);" style="width: 100%; height: 60px; font-family: monospace; font-size: 12px; padding: 6px; border: 1px solid #aac; border-radius: 4px; resize: vertical;"></textarea>
+    </div>
     <div id="tex-blocks"></div>
   </div>
 </main>
@@ -530,6 +543,53 @@ function createLink() {
   render();
 }
 
+function createCustomLink() {
+  if (!state.selectedBands.size) return;
+  
+  const targetText = document.getElementById('custom-target').value.trim();
+  const targetType = document.getElementById('custom-type').value;
+  
+  if (!targetText) return;
+
+  let strokeCount = 0;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  
+  state.selectedBands.forEach(id => {
+    const b = state.bands.find(x => x.id === id);
+    if (b) {
+      strokeCount += b.stroke_ids.length;
+      if (b.bbox) {
+        minX = Math.min(minX, b.bbox[0]); minY = Math.min(minY, b.bbox[1]);
+        maxX = Math.max(maxX, b.bbox[2]); maxY = Math.max(maxY, b.bbox[3]);
+      }
+    }
+  });
+
+  let bboxNorm = [0, 0, 0, 0];
+  if (minX !== Infinity && state.pageSize[0] > 0) {
+    bboxNorm = [
+      +(minX / state.pageSize[0]).toFixed(3),
+      +(minY / state.pageSize[1]).toFixed(3),
+      +((maxX - minX) / state.pageSize[0]).toFixed(3),
+      +((maxY - minY) / state.pageSize[1]).toFixed(3)
+    ];
+  }
+
+  state.links.push({
+    id: 'l_' + state.links.length.toString().padStart(3, '0'),
+    type: 'custom',
+    band_ids: [...state.selectedBands],
+    target_type: targetType,
+    target_text: targetText,
+    meta: { stroke_count: strokeCount, bbox_norm: bboxNorm }
+  });
+
+  state.selectedBands.clear();
+  document.getElementById('custom-target').value = '';
+  state.saved = false;
+  render();
+}
+
 function deleteLink(id) {
   state.links = state.links.filter(l => l.id !== id);
   state.saved = false;
@@ -585,6 +645,7 @@ function renderPDF() {
 
   for (const b of state.bands) {
     if (!b.bbox) continue;
+    
     const dx0 = (b.bbox[0] - ix0) * sx + px0;
     const dy0 = (b.bbox[1] - iy0) * sy + py0;
     const dx1 = (b.bbox[2] - ix0) * sx + px0;
@@ -636,7 +697,7 @@ function renderBandsList() {
     const row = document.createElement('div');
     row.className = 'band-row';
     if (state.selectedBands.has(b.id)) row.classList.add('selected');
-    if (state.links.some(l => l.band_ids.includes(b.id))) row.classList.add('linked');
+    if (state.links.some(l => l.band_ids && l.band_ids.includes(b.id))) row.classList.add('linked');
     
     const [x0, y0, x1, y1] = b.bbox || [0, 0, 0, 0];
     
@@ -668,7 +729,7 @@ function renderTexBlocks() {
     const d = document.createElement('div');
     d.className = 'tex-block ' + b.kind;
     if (state.selectedBlocks.has(b.id)) d.classList.add('selected');
-    if (state.links.some(l => l.tex_block_ids.includes(b.id))) d.classList.add('linked');
+    if (state.links.some(l => l.tex_block_ids && l.tex_block_ids.includes(b.id))) d.classList.add('linked');
     
     const btnHtml = b.kind === 'tikz' ? `<button class="render-btn">Render Image</button>` : '';
     
@@ -699,7 +760,7 @@ function renderTexBlocks() {
         btn.textContent = 'Rendering...';
         resultDiv.innerHTML = '<div style="color:#666; font-style:italic; font-size:11px; margin-top:8px;">Compiling LaTeX...</div>';
         
-                try {
+        try {
           const res = await fetch('/api/render_tikz', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
@@ -740,38 +801,51 @@ function renderLinks() {
   const host = document.getElementById('link-rows');
   host.innerHTML = '';
   if (!state.links.length) {
-    host.innerHTML = '<div style="padding:12px;color:#999">No links yet — select a band + a tex block, then click "Link selected".</div>';
+    host.innerHTML = '<div style="padding:12px;color:#999">No links yet.</div>';
     return;
   }
+  
   for (const link of state.links) {
     const row = document.createElement('div');
     row.className = 'link-row';
 
     let leftPreview = "";
-    let linkTypeLabel = "INK";
+    let rightPreview = "";
+    let tagHtml = "";
 
-    if (link.type === 'typed_text') {
-      linkTypeLabel = "TEXT";
-      const texts = (link.text_ids || []).map(id => state.pdfTexts.find(t => t.id === id)).filter(Boolean);
-      const textStr = texts.map(t => t.text).join(" ... ");
-      leftPreview = `<span style="color:#06f; font-weight:bold; font-family:monospace;">[Typed] ${escapeHtml(textStr.slice(0, 30))}...</span>`;
+    const blockIds = link.tex_block_ids || (link.block_id ? [link.block_id] : []);
+    const bandIds = link.band_ids || (link.band_id ? [link.band_id] : []);
+
+    if (link.type === 'custom') {
+       
+    } else if (link.type === 'typed_text') {
+       
     } else {
-      const bands = (link.band_ids || []).map(id => state.bands.find(b => b.id === id)).filter(Boolean);
-      const polylines = bands.flatMap(b => b.polylines);
-      leftPreview = renderPolylines(polylines, 90, 28, '#2244aa');
+       const bands = bandIds.map(id => state.bands.find(b => b.id === id)).filter(Boolean);
+       if (bands.length > 0) {
+           leftPreview = renderPolylines(bands.flatMap(b => b.polylines), 90, 28, '#2244aa');
+       } else {
+           leftPreview = "<span style='color:#c00; font-size:10px'>[No Band]</span>";
+       }
+       
+       rightPreview = blockIds.map(id => {
+           const b = state.texBlocks.find(x => x.id === id);
+           return b && b.text ? b.text.slice(0, 80) : `[Missing Block]`;
+       }).join(' ‖ ');
+       
+       if (!rightPreview) rightPreview = "<span style='color:#c00; font-size:10px'>[No Block]</span>";
+       
+       tagHtml = `<span style="font-size:10px; font-weight:bold; padding:2px 6px; border-radius:3px; color:#333; background:#eee;">LINK</span>`;
     }
 
-    const texSnippets = (link.tex_block_ids || [])
-      .map(id => state.texBlocks.find(b => b.id === id))
-      .filter(Boolean)
-      .map(b => `[${b.kind}] ${b.text.slice(0, 80)}`)
-      .join(' ‖ ');
+    const plainRightPreview = rightPreview.replace(/<[^>]*>?/gm, '');
 
     row.innerHTML = `
       <span class="band-preview">${leftPreview}</span>
-      <span class="link-id">${link.id} (${linkTypeLabel})</span>
-      <div class="tex-preview" title="${escapeHtml(texSnippets)}">${escapeHtml(texSnippets)}</div>
-      <button class="danger">delete</button>
+      <span class="link-id">${link.id || 'link'}</span>
+      ${tagHtml}
+      <div class="tex-preview" title="${escapeHtml(plainRightPreview)}">${escapeHtml(rightPreview)}</div>
+      <button class="danger" style="padding:2px 8px; font-size:11px; cursor:pointer;">delete</button>
     `;
     row.querySelector('button').onclick = () => deleteLink(link.id);
     host.appendChild(row);
@@ -781,9 +855,11 @@ function renderLinks() {
 function updateToolbar() {
   const btnInk = document.getElementById('link-btn');
   const btnText = document.getElementById('link-text-btn');
+  const btnCustom = document.getElementById('link-custom-btn');
   
   btnInk.disabled = !(state.selectedBands.size && state.selectedBlocks.size);
   btnText.disabled = !(state.selectedTexts.size && state.selectedBlocks.size);
+  btnCustom.disabled = !(state.selectedBands.size);
   
   document.getElementById('status').textContent =
     `${state.links.length} links · ` +
@@ -791,18 +867,82 @@ function updateToolbar() {
     (state.saved ? '' : ' · UNSAVED');
 }
 
+async function runAutoLabel() {
+  if (!state.key) {
+    alert("Please select a course first.");
+    return;
+  }
+
+  const btn = document.getElementById('auto-label-btn');
+  const originalText = btn.textContent;
+  btn.textContent = "Analyzing...";
+  btn.disabled = true;
+  
+  try {
+    const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/auto_label`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'}
+    });
+    
+    if (!r.ok) {
+      const text = await r.text();
+      alert("Server Error!\n\n" + text.substring(0, 500));
+      return;
+    }
+
+    const data = await r.json();
+    
+    if (data.error) {
+      alert("API Error: " + data.error);
+      return;
+    }
+    
+    state.bands = data.bands || [];
+    state.texBlocks = data.tex_blocks || [];
+    state.allStrokes = data.all_strokes || [];
+    state.pageSize = data.page_size || [0, 0];
+    state.inkBbox = data.ink_bbox || null;
+    state.pdfInkBbox = data.pdf_ink_bbox || null;
+    state.pdfTexts = data.pdf_texts || [];
+
+    state.links = (data.links || []).map((l, i) => ({
+      id: 'ai_link_' + i,
+      band_ids: l.band_id ? [l.band_id] : [],
+      tex_block_ids: l.block_id ? [l.block_id] : [],
+      type: 'AI'
+    }));
+
+    state.saved = true; 
+    render();
+    
+  } catch (err) {
+    alert("Network error: " + err.message);
+  } finally {
+    btn.textContent = originalText;
+    btn.disabled = false;
+  }
+}
+
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('course-select').onchange = e => loadCourse(e.target.value);
   document.getElementById('reload-btn').onclick = reSegment;
   document.getElementById('save-btn').onclick   = saveLabels;
   document.getElementById('link-btn').onclick   = createLink;
+  document.getElementById('link-custom-btn').onclick = createCustomLink;
   document.getElementById('link-text-btn').onclick = createTextLink;
   document.getElementById('clear-sel-btn').onclick = clearSelection;
   document.getElementById('pdf-img').onload = renderPDF;
   window.addEventListener('resize', renderPDF);
+  
+  const autoBtn = document.getElementById('auto-label-btn');
+  if (autoBtn) {
+    autoBtn.onclick = runAutoLabel;
+  }
+
   setupDrawing();
   await fetchCourses();
 });
+
 </script>
 </body>
 </html>
