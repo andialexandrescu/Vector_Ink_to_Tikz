@@ -482,18 +482,181 @@ all we got was poor spatial reasoning, hallucinated coordinates and it also grab
          directions, then run Y-axis projection profiles to find text-line bands, for each band, run X-axis projection profiles to find word/segment
          columns and finally map the mask-space boxes back to InkML coordinates and select every stroke whose centre or >30% of its area falls inside the box
 """
+# @app.route("/api/courses/<path:key>/auto_label", methods=["POST"])
+# def auto_label(key):
+#     import uuid
+#     import numpy as np
+#     import cv2
+
+#     c = _get_course(key)
+
+#     strokes = parse_inkml(c["inkml"])
+
+#     pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
+#     ink_bbox = all_bbox(strokes)
+#     if not pdf_ink_bbox or not ink_bbox:
+#         return jsonify({"error": "Missing bounding box data."}), 500
+
+#     px0, py0, px1, py1 = pdf_ink_bbox
+#     ix0, iy0, ix1, iy1 = ink_bbox
+#     sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
+#     sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
+
+#     scale = 2
+#     W = int((ix1 - ix0) * scale) + 20
+#     H = int((iy1 - iy0) * scale) + 20
+#     mask = np.zeros((H, W), dtype=np.uint8)
+
+#     for s in strokes:
+#         if len(s) == 0:
+#             continue
+#         pts = np.array(
+#             [[int((x - ix0) * scale) + 10, int((y - iy0) * scale) + 10]
+#              for x, y, _ in s],
+#             dtype=np.int32,
+#         )
+#         cv2.polylines(mask, [pts], isClosed=False, color=1, thickness=2)
+
+#     def apply_rlsa(img, h_thresh=0, v_thresh=0):
+#         out = img.copy()
+#         if h_thresh > 0:
+#             for r in range(out.shape[0]):
+#                 row = out[r]
+#                 padded = np.pad(row, (1, 1), constant_values=1)
+#                 diff = np.diff(padded)
+#                 starts = np.where(diff == -1)[0]
+#                 ends = np.where(diff == 1)[0]
+#                 for start, end in zip(starts, ends):
+#                     if end - start <= h_thresh:
+#                         out[r, start:end] = 1
+#         if v_thresh > 0:
+#             for c_ in range(out.shape[1]):
+#                 col = out[:, c_]
+#                 padded = np.pad(col, (1, 1), constant_values=1)
+#                 diff = np.diff(padded)
+#                 starts = np.where(diff == -1)[0]
+#                 ends = np.where(diff == 1)[0]
+#                 for start, end in zip(starts, ends):
+#                     if end - start <= v_thresh:
+#                         out[start:end, c_] = 1
+#         return out
+
+#     h_thresh = 35
+#     v_thresh = 10
+
+#     mask_smoothed = apply_rlsa(mask, h_thresh, v_thresh)
+
+#     y_proj = (mask_smoothed.sum(axis=1) > 0).astype(np.int8)
+#     y_diff = np.diff(np.concatenate(([0], y_proj, [0])))
+#     y_starts = np.where(y_diff == 1)[0]
+#     y_ends = np.where(y_diff == -1)[0] - 1
+
+#     bands = []
+#     for ys, ye in zip(y_starts, y_ends):
+#         line_mask = mask_smoothed[ys:ye + 1, :]
+#         x_proj = (line_mask.sum(axis=0) > 0).astype(np.int8)
+#         x_diff = np.diff(np.concatenate(([0], x_proj, [0])))
+#         x_starts = np.where(x_diff == 1)[0]
+#         x_ends = np.where(x_diff == -1)[0] - 1
+
+#         for xs, xe in zip(x_starts, x_ends):
+#             if (xe - xs) < 2 or (ye - ys) < 2:
+#                 continue
+
+#             bx0 = (xs / scale) + ix0 - 10
+#             bx1 = (xe / scale) + ix0 - 10
+#             by0 = (ys / scale) + iy0 - 10
+#             by1 = (ye / scale) + iy0 - 10
+
+#             selected_strokes = []
+#             for i, s in enumerate(strokes):
+#                 if len(s) == 0:
+#                     continue
+#                 sx0, sy0 = float(s[:, 0].min()), float(s[:, 1].min())
+#                 sx1, sy1 = float(s[:, 0].max()), float(s[:, 1].max())
+
+#                 cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
+
+#                 if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+#                     selected_strokes.append(i)
+#                 else:
+#                     inter_x0 = max(bx0, sx0)
+#                     inter_y0 = max(by0, sy0)
+#                     inter_x1 = min(bx1, sx1)
+#                     inter_y1 = min(by1, sy1)
+#                     if inter_x1 > inter_x0 and inter_y1 > inter_y0:
+#                         inter_area = (inter_x1 - inter_x0) * (inter_y1 - inter_y0)
+#                         stroke_area = (sx1 - sx0) * (sy1 - sy0)
+#                         if inter_area / max(stroke_area, 1e-6) > 0.3:
+#                             selected_strokes.append(i)
+
+#             if selected_strokes:
+#                 bands.append(selected_strokes)
+
+#     new_bands = []
+#     for stroke_ids in bands:
+#         bbox = band_bbox(strokes, stroke_ids)
+#         if not bbox:
+#             continue
+#         new_bands.append({
+#             "id": f"cv_band_{uuid.uuid4().hex[:8]}",
+#             "stroke_ids": stroke_ids,
+#             "bbox": bbox,
+#             "polylines": [downsample_polyline(strokes[sid]) for sid in stroke_ids],
+#             "target_latex": "PENDING",
+#             "text": "PENDING",
+#             "type": "TEXT",
+#         })
+
+#     label_path = LABELS_DIR / _label_filename(key)
+#     existing = (json.loads(label_path.read_text(encoding="utf-8"))
+#                 if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []})
+#     existing["bands"] = new_bands
+#     existing["links"] = []
+#     label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+#     tex = c["tex"].read_text(errors="replace")
+#     blocks = segment_tex(tex)
+#     block_data = [{"id": b.id, "kind": b.kind, "start": b.start,
+#                    "end": b.end, "text": b.text} for b in blocks]
+
+#     all_strokes_data = []
+#     for i, s in enumerate(strokes):
+#         if len(s) == 0:
+#             continue
+#         s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()),
+#                   float(s[:, 0].max()), float(s[:, 1].max())]
+#         pl = downsample_polyline(s)
+#         if pl:
+#             all_strokes_data.append({"id": i, "bbox": s_bbox, "polylines": [pl]})
+
+#     return jsonify({
+#         "bands": existing["bands"],
+#         "links": existing["links"],
+#         "tex_blocks": block_data,
+#         "page_size": _page_size(c["pdf"]),
+#         "ink_bbox": all_bbox(strokes),
+#         "pdf_ink_bbox": _pdf_ink_bbox(c["pdf"]),
+#         "n_strokes": len(strokes),
+#         "all_strokes": all_strokes_data,
+#         "pdf_texts": _pdf_text_spans(c["pdf"]),
+#     })
+
+
 @app.route("/api/courses/<path:key>/auto_label", methods=["POST"])
 def auto_label(key):
     import uuid
-    import numpy as np
-    import cv2
-
+    import tempfile
+    import os
     c = _get_course(key)
-
+    
+    doc = pymupdf.open(c["pdf"])
+    page = doc[0]
+    
     strokes = parse_inkml(c["inkml"])
-
-    pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
-    ink_bbox = all_bbox(strokes)
+    
+    pdf_ink_bbox = _pdf_ink_bbox(c["pdf"]) 
+    ink_bbox = all_bbox(strokes)           
     if not pdf_ink_bbox or not ink_bbox:
         return jsonify({"error": "Missing bounding box data."}), 500
 
@@ -502,115 +665,83 @@ def auto_label(key):
     sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
     sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
 
-    scale = 2
-    W = int((ix1 - ix0) * scale) + 20
-    H = int((iy1 - iy0) * scale) + 20
-    mask = np.zeros((H, W), dtype=np.uint8)
+    dpi = 150
+    pix = page.get_pixmap(dpi=dpi)
+    
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_img:
+        pix.save(tmp_img.name)
+        tmp_img_path = tmp_img.name
 
-    for s in strokes:
-        if len(s) == 0:
-            continue
-        pts = np.array(
-            [[int((x - ix0) * scale) + 10, int((y - iy0) * scale) + 10]
-             for x, y, _ in s],
-            dtype=np.int32,
+    try:
+        result = subprocess.run(
+            ["conda", "run", "-n", "kraken_env", "python", "kraken_worker.py", tmp_img_path],
+            capture_output=True, text=True, check=True
         )
-        cv2.polylines(mask, [pts], isClosed=False, color=1, thickness=2)
-
-    def apply_rlsa(img, h_thresh=0, v_thresh=0):
-        out = img.copy()
-        if h_thresh > 0:
-            for r in range(out.shape[0]):
-                row = out[r]
-                padded = np.pad(row, (1, 1), constant_values=1)
-                diff = np.diff(padded)
-                starts = np.where(diff == -1)[0]
-                ends = np.where(diff == 1)[0]
-                for start, end in zip(starts, ends):
-                    if end - start <= h_thresh:
-                        out[r, start:end] = 1
-        if v_thresh > 0:
-            for c_ in range(out.shape[1]):
-                col = out[:, c_]
-                padded = np.pad(col, (1, 1), constant_values=1)
-                diff = np.diff(padded)
-                starts = np.where(diff == -1)[0]
-                ends = np.where(diff == 1)[0]
-                for start, end in zip(starts, ends):
-                    if end - start <= v_thresh:
-                        out[start:end, c_] = 1
-        return out
-
-    h_thresh = 35
-    v_thresh = 10
-
-    mask_smoothed = apply_rlsa(mask, h_thresh, v_thresh)
-
-    y_proj = (mask_smoothed.sum(axis=1) > 0).astype(np.int8)
-    y_diff = np.diff(np.concatenate(([0], y_proj, [0])))
-    y_starts = np.where(y_diff == 1)[0]
-    y_ends = np.where(y_diff == -1)[0] - 1
-
-    bands = []
-    for ys, ye in zip(y_starts, y_ends):
-        line_mask = mask_smoothed[ys:ye + 1, :]
-        x_proj = (line_mask.sum(axis=0) > 0).astype(np.int8)
-        x_diff = np.diff(np.concatenate(([0], x_proj, [0])))
-        x_starts = np.where(x_diff == 1)[0]
-        x_ends = np.where(x_diff == -1)[0] - 1
-
-        for xs, xe in zip(x_starts, x_ends):
-            if (xe - xs) < 2 or (ye - ys) < 2:
-                continue
-
-            bx0 = (xs / scale) + ix0 - 10
-            bx1 = (xe / scale) + ix0 - 10
-            by0 = (ys / scale) + iy0 - 10
-            by1 = (ye / scale) + iy0 - 10
-
-            selected_strokes = []
-            for i, s in enumerate(strokes):
-                if len(s) == 0:
-                    continue
-                sx0, sy0 = float(s[:, 0].min()), float(s[:, 1].min())
-                sx1, sy1 = float(s[:, 0].max()), float(s[:, 1].max())
-
-                cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
-
-                if bx0 <= cx <= bx1 and by0 <= cy <= by1:
-                    selected_strokes.append(i)
-                else:
-                    inter_x0 = max(bx0, sx0)
-                    inter_y0 = max(by0, sy0)
-                    inter_x1 = min(bx1, sx1)
-                    inter_y1 = min(by1, sy1)
-                    if inter_x1 > inter_x0 and inter_y1 > inter_y0:
-                        inter_area = (inter_x1 - inter_x0) * (inter_y1 - inter_y0)
-                        stroke_area = (sx1 - sx0) * (sy1 - sy0)
-                        if inter_area / max(stroke_area, 1e-6) > 0.3:
-                            selected_strokes.append(i)
-
-            if selected_strokes:
-                bands.append(selected_strokes)
+        kraken_boxes = json.loads(result.stdout)
+    except subprocess.CalledProcessError as e:
+        print(f"Kraken failed: {e.stderr}")
+        return jsonify({"error": f"Kraken segmentation failed: {e.stderr[:200]}"}), 500
+    except Exception as e:
+        print(f"Subprocess error: {e}")
+        return jsonify({"error": f"Failed to run Kraken: {str(e)}"}), 500
+    finally:
+        if os.path.exists(tmp_img_path):
+            os.remove(tmp_img_path)
 
     new_bands = []
-    for stroke_ids in bands:
-        bbox = band_bbox(strokes, stroke_ids)
-        if not bbox:
-            continue
-        new_bands.append({
-            "id": f"cv_band_{uuid.uuid4().hex[:8]}",
-            "stroke_ids": stroke_ids,
-            "bbox": bbox,
-            "polylines": [downsample_polyline(strokes[sid]) for sid in stroke_ids],
-            "target_latex": "PENDING",
-            "text": "PENDING",
-            "type": "TEXT",
-        })
+    scale_factor = 72.0 / dpi
+
+    for i, k_box in enumerate(kraken_boxes):
+        k_x0, k_y0, k_x1, k_y1 = k_box
+        
+        pdf_x0 = k_x0 * scale_factor
+        pdf_y0 = k_y0 * scale_factor
+        pdf_x1 = k_x1 * scale_factor
+        pdf_y1 = k_y1 * scale_factor
+
+        bx0 = ((pdf_x0 - px0) / sx) + ix0
+        by0 = ((pdf_y0 - py0) / sy) + iy0
+        bx1 = ((pdf_x1 - px0) / sx) + ix0
+        by1 = ((pdf_y1 - py0) / sy) + iy0
+
+        selected_strokes = []
+        for idx, s in enumerate(strokes):
+            if len(s) == 0: continue
+            sx0, sy0 = float(s[:, 0].min()), float(s[:, 1].min())
+            sx1, sy1 = float(s[:, 0].max()), float(s[:, 1].max())
+            
+            cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
+            
+            if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+                selected_strokes.append(idx)
+            else:
+                inter_x0 = max(bx0, sx0)
+                inter_y0 = max(by0, sy0)
+                inter_x1 = min(bx1, sx1)
+                inter_y1 = min(by1, sy1)
+                if inter_x1 > inter_x0 and inter_y1 > inter_y0:
+                    inter_area = (inter_x1 - inter_x0) * (inter_y1 - inter_y0)
+                    stroke_area = (sx1 - sx0) * (sy1 - sy0)
+                    if inter_area / max(stroke_area, 1e-6) > 0.3:
+                        selected_strokes.append(idx)
+
+        if selected_strokes:
+            bbox = band_bbox(strokes, selected_strokes)
+            if not bbox: continue
+            
+            new_bands.append({
+                "id": f"kraken_band_{uuid.uuid4().hex[:8]}",
+                "stroke_ids": selected_strokes,
+                "bbox": bbox,
+                "polylines": [downsample_polyline(strokes[sid]) for sid in selected_strokes],
+                "target_latex": "PENDING",
+                "text": "PENDING",
+                "type": "TEXT"
+            })
 
     label_path = LABELS_DIR / _label_filename(key)
-    existing = (json.loads(label_path.read_text(encoding="utf-8"))
-                if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []})
+    existing = json.loads(label_path.read_text(encoding="utf-8")) if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []}
+    
     existing["bands"] = new_bands
     existing["links"] = []
     label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
@@ -619,13 +750,11 @@ def auto_label(key):
     blocks = segment_tex(tex)
     block_data = [{"id": b.id, "kind": b.kind, "start": b.start,
                    "end": b.end, "text": b.text} for b in blocks]
-
+                   
     all_strokes_data = []
     for i, s in enumerate(strokes):
-        if len(s) == 0:
-            continue
-        s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()),
-                  float(s[:, 0].max()), float(s[:, 1].max())]
+        if len(s) == 0: continue
+        s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()), float(s[:, 0].max()), float(s[:, 1].max())]
         pl = downsample_polyline(s)
         if pl:
             all_strokes_data.append({"id": i, "bbox": s_bbox, "polylines": [pl]})
@@ -642,7 +771,6 @@ def auto_label(key):
         "pdf_texts": _pdf_text_spans(c["pdf"]),
     })
 
-
 @app.route("/api/courses/<path:key>/labels", methods=["GET", "POST"])
 def api_labels(key):
     p = LABELS_DIR / _label_filename(key)
@@ -653,11 +781,9 @@ def api_labels(key):
         return jsonify(json.loads(p.read_text(encoding="utf-8")))
     return jsonify(None)
 
-
 @app.route("/report/<path:key>")
 def report(key):
     return render_template("report.html", course_key=key)
-
 
 if __name__ == "__main__":
     app.run(host="127.0.0.1", port=5000, debug=True)
