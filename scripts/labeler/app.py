@@ -1,4 +1,5 @@
 from pathlib import Path
+import argparse
 import io
 import json
 import re
@@ -26,6 +27,7 @@ from segmenter import (parse_inkml, segment_tex, segment_strokes,
 
 LABELS_DIR = HERE / "labels"
 LABELS_DIR.mkdir(exist_ok=True)
+SUMMARY_FALLBACK_DPI = 150
 
 def find_root(start: Path) -> Path:
     start = start.resolve()
@@ -231,6 +233,65 @@ def _make_pdf_text_bands(pdf_texts, ink_bbox, pdf_ink_bbox):
             "is_typed": True,
         })
     return bands
+
+def _make_band_summary(page_stem, bands):
+    summary_bands = []
+    source_codes = {
+        "kraken": "k",
+        "yolo": "y",
+        "doclayout": "y",
+        "pdf_text": "p",
+        "manual": "m",
+    }
+    for band in bands:
+        stroke_ids = band.get("stroke_ids") or []
+        detector_bbox_px = band.get("detector_bbox_px")
+        detector_conf = band.get("detector_conf")
+        detector_bbox_pdf = band.get("detector_bbox_pdf")
+        detector_dpi = band.get("detector_dpi")
+        region_kind = band.get("region_kind") or "other"
+        detector_class = band.get("detector_class")
+        links = band.get("links")
+        children = band.get("children")
+        if detector_bbox_px is not None:
+            bbox_px = [int(value) for value in detector_bbox_px]
+        elif detector_bbox_pdf is not None:
+            bbox_dpi = (
+                detector_dpi
+                if detector_dpi is not None
+                else SUMMARY_FALLBACK_DPI
+            )
+            bbox_px = [int(value * bbox_dpi / 72) for value in detector_bbox_pdf]
+        else:
+            bbox_px = None
+        summary_band = {
+            "id": band["id"],
+            "src": source_codes.get(band.get("source"), "o"),
+            "rk": region_kind,
+            "ns": len(stroke_ids),
+            "bb": bbox_px,
+        }
+        if band.get("ignored"):
+            summary_band["ign"] = True
+        for source_key, summary_key in (("target_latex", "tex"), ("text", "txt")):
+            value = band.get(source_key)
+            if value and value != "PENDING":
+                summary_band[summary_key] = str(value)[:40]
+        if detector_class is not None and detector_class != region_kind:
+            summary_band["cls"] = detector_class
+        if detector_conf is not None:
+            summary_band["conf"] = round(detector_conf, 2)
+        if isinstance(links, list) and links:
+            summary_band["lnk"] = links
+        if isinstance(children, list) and children:
+            summary_band["chd"] = children
+        summary_bands.append(dict(sorted(summary_band.items())))
+
+    return {
+        "page": page_stem,
+        "n": len(summary_bands),
+        "bands": summary_bands,
+    }
 
 def build_courses():
     d = {".pdf": {}, ".tex": {}, ".inkml": {}}
@@ -675,16 +736,24 @@ def auto_label(key):
         for b in blocks
     ]
     existing["tex_blocks"] = block_data
-    proposal_path = LABELS_DIR / "proposals" / strategy / _label_filename(key)
-    proposal_path.parent.mkdir(parents=True, exist_ok=True)
-    proposal_path.write_text(json.dumps({
-        "course_key": key,
-        "strategy": strategy,
-        "bands": new_bands,
-        "detector_detections": raw_detections,
-        "proposal_diagnostics": existing["proposal_diagnostics"],
-    }, indent=2), encoding="utf-8")
-    label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    summary = _make_band_summary(label_path.stem, new_bands)
+    summary_json_path = LABELS_DIR / f"{label_path.stem}_summary.json"
+    summary_json = json.dumps(summary, separators=(",", ":"), ensure_ascii=False)
+
+    if not app.config.get("SUMMARY_ONLY", False):
+        proposal_path = LABELS_DIR / "proposals" / strategy / _label_filename(key)
+        proposal_path.parent.mkdir(parents=True, exist_ok=True)
+        proposal_path.write_text(json.dumps({
+            "course_key": key,
+            "strategy": strategy,
+            "bands": new_bands,
+            "detector_detections": raw_detections,
+            "proposal_diagnostics": existing["proposal_diagnostics"],
+        }, indent=2), encoding="utf-8")
+        label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
+    summary_json_path.write_text(summary_json, encoding="utf-8")
+    summary_json_bytes = summary_json_path.stat().st_size
 
     all_strokes_data = []
     for i, s in enumerate(strokes):
@@ -695,6 +764,10 @@ def auto_label(key):
         pl = downsample_polyline(s)
         if pl:
             all_strokes_data.append({"id": i, "bbox": s_bbox, "polylines": [pl]})
+
+    print(f"summary.json bytes={summary_json_bytes}")
+    if summary_json_bytes > 6144:
+        print(f"[WARN] summary.json bytes={summary_json_bytes} > 6144")
 
     return jsonify({
         "bands": existing["bands"],
@@ -901,4 +974,12 @@ def report(key):
     return render_template("report.html", course_key=key)
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--summary-only",
+        action="store_true",
+        help="write only compact autolabel summary files",
+    )
+    args = parser.parse_args()
+    app.config["SUMMARY_ONLY"] = args.summary_only
     app.run(host="127.0.0.1", port=5000, debug=True)
