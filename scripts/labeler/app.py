@@ -6,6 +6,7 @@ import sys
 import subprocess
 import tempfile
 import hashlib
+import math
 from flask import (Flask, jsonify, render_template, request, send_file, abort)  # type: ignore
 import pymupdf  # type: ignore
 import base64
@@ -14,6 +15,8 @@ from openai import OpenAI  # type: ignore
 import difflib
 import concurrent.futures
 import numpy as np  # type: ignore
+from PIL import Image, ImageDraw
+import shutil
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -24,7 +27,6 @@ from segmenter import (parse_inkml, segment_tex, segment_strokes,
 LABELS_DIR = HERE / "labels"
 LABELS_DIR.mkdir(exist_ok=True)
 
-
 def find_root(start: Path) -> Path:
     start = start.resolve()
     for c in (start, *start.parents):
@@ -32,18 +34,203 @@ def find_root(start: Path) -> Path:
             return c
     raise FileNotFoundError("data/finetuning not found")
 
-
 ROOT = find_root(HERE)
 DATA_ROOT = ROOT / "data" / "finetuning"
-
 
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip().lower()
 
-
 def _label_filename(key: str) -> str:
     return _norm(key).replace(" ", "_").replace("/", "_") + ".json"
 
+def _kraken_python_command():
+    configured_python = os.environ.get("KRAKEN_PYTHON")
+    if configured_python:
+        executable = Path(configured_python).expanduser()
+        if not executable.is_file():
+            raise FileNotFoundError(f"KRAKEN_PYTHON does not exist: {executable}")
+        return [str(executable)]
+
+    conda_prefix = Path(sys.executable).resolve().parents[2]
+    sibling_python = conda_prefix / os.environ.get("KRAKEN_ENV", "kraken_env") / "bin" / "python"
+    if sibling_python.is_file():
+        return [str(sibling_python)]
+
+    conda = shutil.which("conda")
+    if conda:
+        return [
+            conda, "run", "--no-capture-output", "-n",
+            os.environ.get("KRAKEN_ENV", "kraken_env"), "python",
+        ]
+    raise FileNotFoundError(
+        "Kraken Python was not found, set KRAKEN_PYTHON or make the kraken_env Conda environment available"
+    )
+
+def _stroke_coverage(stroke_bbox, region_bbox):
+    sx0, sy0, sx1, sy1 = stroke_bbox
+    rx0, ry0, rx1, ry1 = region_bbox
+    intersection_width = max(0.0, min(sx1, rx1) - max(sx0, rx0))
+    intersection_height = max(0.0, min(sy1, ry1) - max(sy0, ry0))
+    intersection = intersection_width * intersection_height
+    stroke_area = max(0.0, sx1 - sx0) * max(0.0, sy1 - sy0)
+    center_inside = (
+        rx0 <= (sx0 + sx1) / 2 <= rx1
+        and ry0 <= (sy0 + sy1) / 2 <= ry1
+    )
+    return center_inside, intersection / max(stroke_area, 1e-6)
+
+def _region_kind(source, class_name):
+    if source == "kraken":
+        return "text"
+    return {
+        "formula": "equation",
+        "table": "table",
+        "image": "diagram",
+        "graph": "diagram",
+        "annotation": "annotation",
+    }.get(class_name.lower(), "other")
+
+def _choose_tiled_dpi(page_rect, max_tiles=48):
+    tile_size = 1024
+    step = int(tile_size * 0.75)
+
+    def axis_tiles(length, dpi):
+        pixels = math.ceil(length * dpi / 72)
+        return 1 if pixels <= tile_size else math.ceil((pixels - tile_size) / step) + 1
+
+    for dpi in range(300, 99, -25):
+        tile_count = axis_tiles(page_rect.width, dpi) * axis_tiles(page_rect.height, dpi)
+        if tile_count <= max_tiles:
+            return dpi
+    return 100
+
+def _choose_kraken_dpi(page_rect, min_dpi=100, max_dpi=300, max_side_px=4000):
+    page_side = max(page_rect.width, page_rect.height)
+    if page_side <= 0:
+        return max_dpi
+    dpi = math.floor(max_side_px * 72 / page_side)
+    return max(min_dpi, min(max_dpi, dpi))
+
+
+def _make_proposed_bands(proposals, strokes, ink_bbox, pdf_ink_bbox):
+    ix0, iy0, ix1, iy1 = ink_bbox
+    px0, py0, px1, py1 = pdf_ink_bbox
+    sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
+    sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
+
+    for proposal in proposals:
+        x0, y0, x1, y1 = proposal["detector_bbox_pdf"]
+        proposal["bbox"] = [
+            ((x0 - px0) / sx) + ix0,
+            ((y0 - py0) / sy) + iy0,
+            ((x1 - px0) / sx) + ix0,
+            ((y1 - py0) / sy) + iy0,
+        ]
+
+    stroke_boxes = []
+    for stroke_id, stroke in enumerate(strokes):
+        if len(stroke) == 0:
+            continue
+        stroke_boxes.append((
+            stroke_id,
+            [
+                float(stroke[:, 0].min()),
+                float(stroke[:, 1].min()),
+                float(stroke[:, 0].max()),
+                float(stroke[:, 1].max()),
+            ],
+        ))
+
+    assigned = {id(proposal): [] for proposal in proposals}
+    for source in ("kraken", "yolo"):
+        source_proposals = [p for p in proposals if p["source"] == source]
+        for stroke_id, stroke_bbox in stroke_boxes:
+            candidates = []
+            for proposal in source_proposals:
+                center_inside, coverage = _stroke_coverage(stroke_bbox, proposal["bbox"])
+                if center_inside or coverage > 0.3:
+                    x0, y0, x1, y1 = proposal["bbox"]
+                    area = max(0.0, x1 - x0) * max(0.0, y1 - y0)
+                    candidates.append((
+                        center_inside,
+                        coverage,
+                        -area,
+                        proposal.get("detector_conf") or 0.0,
+                        proposal,
+                    ))
+            if candidates:
+                winner = max(candidates, key=lambda item: item[:4])[4]
+                assigned[id(winner)].append(stroke_id)
+
+    bands = []
+    for index, proposal in enumerate(proposals):
+        stroke_ids = assigned[id(proposal)]
+        if not stroke_ids:
+            continue
+        bbox = band_bbox(strokes, stroke_ids)
+        polylines = []
+        for stroke_id in stroke_ids:
+            polyline = downsample_polyline(strokes[stroke_id])
+            if polyline:
+                polylines.append(polyline)
+        if not bbox or not polylines:
+            continue
+        source = proposal["source"]
+        bands.append({
+            "id": f"{source}_{index:03d}",
+            "source": source,
+            "region_kind": proposal["region_kind"],
+            "stroke_ids": stroke_ids,
+            "bbox": bbox,
+            "polylines": polylines,
+            "detector_class": proposal["detector_class"],
+            "detector_conf": proposal.get("detector_conf", 0.0),
+            "detector_bbox_pdf": proposal["detector_bbox_pdf"],
+            "detector_bbox_px": proposal["detector_bbox_px"],
+            "detector_dpi": proposal["detector_dpi"],
+            "target_latex": "PENDING",
+            "text": "PENDING",
+            "type": "TEXT",
+            "ignored": False,
+        })
+
+    bands.sort(key=lambda band: (band["bbox"][1], band["bbox"][0], band["source"]))
+    return bands
+
+
+def _make_pdf_text_bands(pdf_texts, ink_bbox, pdf_ink_bbox):
+    ix0, iy0, ix1, iy1 = ink_bbox
+    px0, py0, px1, py1 = pdf_ink_bbox
+    sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
+    sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
+
+    bands = []
+    for text in pdf_texts:
+        x0, y0, x1, y1 = text["bbox"]
+        bands.append({
+            "id": text["id"],
+            "source": "pdf_text",
+            "region_kind": "text",
+            "stroke_ids": [],
+            "bbox": [
+                ((x0 - px0) / sx) + ix0,
+                ((y0 - py0) / sy) + iy0,
+                ((x1 - px0) / sx) + ix0,
+                ((y1 - py0) / sy) + iy0,
+            ],
+            "polylines": [],
+            "detector_class": "typed_text",
+            "detector_conf": 1.0,
+            "detector_bbox_pdf": list(text["bbox"]),
+            "detector_bbox_px": None,
+            "detector_dpi": None,
+            "target_latex": "PENDING",
+            "text": text.get("text", ""),
+            "type": "TEXT",
+            "ignored": False,
+            "is_typed": True,
+        })
+    return bands
 
 def build_courses():
     d = {".pdf": {}, ".tex": {}, ".inkml": {}}
@@ -53,7 +240,6 @@ def build_courses():
     keys = sorted(set(d[".pdf"]) & set(d[".tex"]) & set(d[".inkml"]))
     return {k: {"pdf": d[".pdf"][k], "tex": d[".tex"][k], "inkml": d[".inkml"][k]}
             for k in keys}
-
 
 def _pdf_text_spans(pdf_path: Path):
     doc = pymupdf.open(pdf_path)
@@ -95,19 +281,15 @@ def _pdf_text_spans(pdf_path: Path):
 
     return spans
 
-
 app = Flask(__name__, template_folder=str(HERE / "templates"))
-
 
 @app.route("/")
 def index():
     return render_template("index.html")
 
-
 @app.route("/api/courses")
 def api_courses():
     return jsonify([{"key": k} for k in build_courses().keys()])
-
 
 def _get_course(key: str):
     cs = build_courses()
@@ -115,12 +297,10 @@ def _get_course(key: str):
         abort(404)
     return cs[key]
 
-
 def _page_size(pdf_path: Path):
     doc = pymupdf.open(pdf_path)
     r = doc[0].rect
     return [r.width, r.height]
-
 
 def _pdf_ink_bbox(pdf_path: Path):
     doc = pymupdf.open(pdf_path)
@@ -153,7 +333,6 @@ def _pdf_ink_bbox(pdf_path: Path):
         return [0, 0, page.rect.width, page.rect.height]
     return [min(xs0), min(ys0), max(xs1), max(ys1)]
 
-
 @app.route("/api/courses/<path:key>/page.png")
 def api_page(key):
     c = _get_course(key)
@@ -162,7 +341,6 @@ def api_page(key):
     dpi = 72 if page.rect.height > 5000 else 150
     pix = page.get_pixmap(dpi=dpi)
     return send_file(io.BytesIO(pix.tobytes("png")), mimetype="image/png")
-
 
 @app.route("/api/courses/<path:key>/segments", methods=["POST"])
 def api_segments(key):
@@ -217,7 +395,6 @@ def api_segments(key):
         "pdf_texts": _pdf_text_spans(c["pdf"]),
     })
 
-
 @app.route("/api/render_tikz", methods=["POST"])
 def api_render_tikz():
     data = request.get_json()
@@ -227,7 +404,7 @@ def api_render_tikz():
 
     cache_dir = HERE / "cache"
     cache_dir.mkdir(exist_ok=True)
-    code_hash = hashlib.md5(code.encode('utf-8')).hexdigest()
+    code_hash = hashlib.sha256(("preview-crop-v1\n" + code).encode("utf-8")).hexdigest()
     png_path = cache_dir / f"{code_hash}.png"
 
     if not png_path.exists():
@@ -236,11 +413,14 @@ def api_render_tikz():
 \usepackage{amsmath, amssymb, xcolor}
 \usepackage{tikz}
 \usepackage{graphicx}
-\usepackage[margin=1in, paperwidth=50cm, paperheight=50cm]{geometry}
+\usepackage[active,tightpage]{preview}
+\setlength\PreviewBorder{2mm}
 \usetikzlibrary{positioning, trees, arrows.meta, decorations.pathreplacing, calc}
 \pagestyle{empty}
 \begin{document}
+\begin{preview}
 """ + code + r"""
+\end{preview}
 \end{document}"""
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -290,471 +470,228 @@ def api_render_tikz():
 
     return send_file(png_path, mimetype="image/png")
 
-"""
-abandoned llm auto-label (preserved for refactor, since the rlsa + projection pipeline is currently more reliable but still imperfect and i don't want to do openai calls for every test)
-we used to predict bounding boxes directly on the rendered page, then map them back to inkml strokes
-all we got was poor spatial reasoning, hallucinated coordinates and it also grabbed the wrong ink, because GPT-4o Vision can't accurately map pixels to a grid
-"""
-# def extract_tikz_components(tikz_code):
-#     components = []
-#
-#     for m in re.finditer(r'\\node.*?(?<!\\);(?=\s|$)', tikz_code, re.DOTALL):
-#         components.append(m.group(0).strip())
-#
-#     for m in re.finditer(r'\\draw.*?(?<!\\);(?=\s|$)', tikz_code, re.DOTALL):
-#         components.append(m.group(0).strip())
-#
-#     for m in re.finditer(
-#         r'child\s*(?:\[[^\]]*\])?\s*\{\s*node\s*(?:\([^)]+\))?\s*\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}',
-#         tikz_code, re.DOTALL,
-#     ):
-#         child_text = re.sub(r'\\\\', ' ', m.group(1))
-#         child_text = re.sub(r'\{|\}', '', child_text).strip()
-#         components.append(f"% TREE BRANCH leading to: {child_text}")
-#
-#     return components
-#
-# @app.route("/api/courses/<path:key>/auto_label_llm", methods=["POST"])
-# def auto_label_llm(key):
-#     c = _get_course(key)
-#     client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY", "sk-YOUR_KEY_HERE"))
-#
-#     doc = pymupdf.open(c["pdf"])
-#     page = doc[0]
-#     page_w, page_h = page.rect.width, page.rect.height
-#
-#     pix = page.get_pixmap(dpi=150)
-#     img_b64 = base64.b64encode(pix.tobytes("jpeg")).decode("utf-8")
-#
-#     tex = c["tex"].read_text(errors="replace")
-#     blocks = segment_tex(tex)
-#
-#     target_list = []
-#     for b in blocks:
-#         if b.kind in ["text", "math"]:
-#             if b.text.strip():
-#                 target_list.append(b.text.strip())
-#         elif b.kind == "tikz":
-#             components = extract_tikz_components(b.text)
-#             target_list.extend(components)
-#
-#     target_str = "\n---\n".join(target_list)
-#
-#     prompt = f"""
-#     I am building a dataset to train a Sequence-to-Sequence Transformer to map handwriting to LaTeX.
-#
-#     Look at the provided image of handwritten notes.
-#     I have provided a list of exact LaTeX commands extracted from the ground truth .tex file.
-#
-#     Your task is to find the bounding box for EACH specific item on the image.
-#     Do NOT group the whole diagram into one box. Find the individual text nodes, arrows, and connecting lines.
-#
-#     IMPORTANT INSTRUCTIONS:
-#     1. Use a 0 to 1000 coordinate grid for x, y, w, h. (0,0 is top-left).
-#     2. If a target is a `\\draw` command, find the arrow or line it represents.
-#     3. If a target is a `\\node` command, find the text inside the node.
-#     4. If a target is a `% TREE BRANCH leading to: [TEXT]`, find the line that connects the parent node to this [TEXT] node.
-#
-#     Here are the target LaTeX items:
-#     {target_str}
-#
-#     Return ONLY a JSON object with a "boxes" array.
-#     Each box must have:
-#     - "target_latex": The exact string from the provided list.
-#     - "type": "TEXT", "MATH", or "STRUCTURE"
-#     - "x", "y", "w", "h": Integer coordinates.
-#     """
-#
-#     try:
-#         response = client.chat.completions.create(
-#             model="gpt-4o",
-#             response_format={"type": "json_object"},
-#             messages=[
-#                 {"role": "system", "content": "You are a precise document layout analysis AI. Output integer coordinates [0-1000]."},
-#                 {"role": "user", "content": [
-#                     {"type": "text", "text": prompt},
-#                     {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}},
-#                 ]},
-#             ],
-#             max_tokens=4000,
-#             temperature=0.0,
-#         )
-#         result = json.loads(response.choices[0].message.content)
-#         boxes = result.get("boxes", [])
-#
-#         raw_ai_path = LABELS_DIR / f"{_norm(key)}_ai_raw.json"
-#         raw_ai_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
-#
-#     except Exception as e:
-#         print(f"OpenAI Error: {e}")
-#         return jsonify({"error": str(e)}), 500
-#
-#     strokes = parse_inkml(c["inkml"])
-#     all_strokes = []
-#     for i, s in enumerate(strokes):
-#         if len(s) == 0:
-#             continue
-#         bbox = [float(s[:, 0].min()), float(s[:, 1].min()),
-#                 float(s[:, 0].max()), float(s[:, 1].max())]
-#         all_strokes.append({"id": i, "bbox": bbox})
-#
-#     pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
-#     ink_bbox = all_bbox(strokes)
-#
-#     if not pdf_ink_bbox or not ink_bbox:
-#         return jsonify({"error": "Missing bounding box data."}), 500
-#
-#     px0, py0, px1, py1 = pdf_ink_bbox
-#     ix0, iy0, ix1, iy1 = ink_bbox
-#     sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
-#     sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
-#
-#     new_bands = []
-#     new_links = []
-#
-#     for box in boxes:
-#         pdf_x0 = (box["x"] / 1000.0) * page_w
-#         pdf_y0 = (box["y"] / 1000.0) * page_h
-#         pdf_x1 = pdf_x0 + ((box["w"] / 1000.0) * page_w)
-#         pdf_y1 = pdf_y0 + ((box["h"] / 1000.0) * page_h)
-#
-#         ink_x0 = ((pdf_x0 - px0) / sx) + ix0
-#         ink_y0 = ((pdf_y0 - py0) / sy) + iy0
-#         ink_x1 = ((pdf_x1 - px0) / sx) + ix0
-#         ink_y1 = ((pdf_y1 - py0) / sy) + iy0
-#
-#         selected_strokes = []
-#         polylines = []
-#         buffer = 15.0
-#
-#         for s in all_strokes:
-#             [sx0, sy0, sx1, sy1] = s["bbox"]
-#             if (sx0 <= ink_x1 + buffer and sx1 >= ink_x0 - buffer and
-#                     sy0 <= ink_y1 + buffer and sy1 >= ink_y0 - buffer):
-#                 selected_strokes.append(s["id"])
-#                 pl = downsample_polyline(strokes[s["id"]])
-#                 if pl:
-#                     polylines.append(pl)
-#
-#         if selected_strokes:
-#             band_id = f"ai_band_{len(new_bands)}_{int(pdf_x0)}"
-#             new_bands.append({
-#                 "id": band_id,
-#                 "stroke_ids": selected_strokes,
-#                 "bbox": [ink_x0, ink_y0, ink_x1, ink_y1],
-#                 "polylines": polylines,
-#             })
-#
-#             target_text = box.get("target_latex", "<TEXT>")
-#
-#             nx = pdf_x0 / page_w
-#             ny = pdf_y0 / page_h
-#             nw = (pdf_x1 - pdf_x0) / page_w
-#             nh = (pdf_y1 - pdf_y0) / page_h
-#
-#             meta_info = {
-#                 "stroke_count": len(selected_strokes),
-#                 "bbox_norm": [round(nx, 3), round(ny, 3), round(nw, 3), round(nh, 3)],
-#                 "pdf_bbox": [pdf_x0, pdf_y0, pdf_x1, pdf_y1],
-#             }
-#
-#             new_links.append({
-#                 "id": f"ai_link_{len(new_links)}_{int(pdf_x0)}",
-#                 "type": "custom",
-#                 "band_ids": [band_id],
-#                 "target_type": box.get("type", "TEXT"),
-#                 "target_text": target_text,
-#                 "meta": meta_info,
-#             })
-#
-#     label_path = LABELS_DIR / _label_filename(key)
-#     existing = (json.loads(label_path.read_text(encoding="utf-8"))
-#                 if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []})
-#
-#     existing["bands"].extend(new_bands)
-#     existing["links"].extend(new_links)
-#     label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-#
-#     return jsonify({"bands": new_bands, "links": new_links})
-
-"""
-    classical cv line detection: render inkml strokes to a binary mask (2x scale), apply rlsa to bridge gaps inside lines horizontally and vertically
-         directions, then run Y-axis projection profiles to find text-line bands, for each band, run X-axis projection profiles to find word/segment
-         columns and finally map the mask-space boxes back to InkML coordinates and select every stroke whose centre or >30% of its area falls inside the box
-"""
-# @app.route("/api/courses/<path:key>/auto_label", methods=["POST"])
-# def auto_label(key):
-#     import uuid
-#     import numpy as np
-#     import cv2
-
-#     c = _get_course(key)
-
-#     strokes = parse_inkml(c["inkml"])
-
-#     pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
-#     ink_bbox = all_bbox(strokes)
-#     if not pdf_ink_bbox or not ink_bbox:
-#         return jsonify({"error": "Missing bounding box data."}), 500
-
-#     px0, py0, px1, py1 = pdf_ink_bbox
-#     ix0, iy0, ix1, iy1 = ink_bbox
-#     sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
-#     sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
-
-#     scale = 2
-#     W = int((ix1 - ix0) * scale) + 20
-#     H = int((iy1 - iy0) * scale) + 20
-#     mask = np.zeros((H, W), dtype=np.uint8)
-
-#     for s in strokes:
-#         if len(s) == 0:
-#             continue
-#         pts = np.array(
-#             [[int((x - ix0) * scale) + 10, int((y - iy0) * scale) + 10]
-#              for x, y, _ in s],
-#             dtype=np.int32,
-#         )
-#         cv2.polylines(mask, [pts], isClosed=False, color=1, thickness=2)
-
-#     def apply_rlsa(img, h_thresh=0, v_thresh=0):
-#         out = img.copy()
-#         if h_thresh > 0:
-#             for r in range(out.shape[0]):
-#                 row = out[r]
-#                 padded = np.pad(row, (1, 1), constant_values=1)
-#                 diff = np.diff(padded)
-#                 starts = np.where(diff == -1)[0]
-#                 ends = np.where(diff == 1)[0]
-#                 for start, end in zip(starts, ends):
-#                     if end - start <= h_thresh:
-#                         out[r, start:end] = 1
-#         if v_thresh > 0:
-#             for c_ in range(out.shape[1]):
-#                 col = out[:, c_]
-#                 padded = np.pad(col, (1, 1), constant_values=1)
-#                 diff = np.diff(padded)
-#                 starts = np.where(diff == -1)[0]
-#                 ends = np.where(diff == 1)[0]
-#                 for start, end in zip(starts, ends):
-#                     if end - start <= v_thresh:
-#                         out[start:end, c_] = 1
-#         return out
-
-#     h_thresh = 35
-#     v_thresh = 10
-
-#     mask_smoothed = apply_rlsa(mask, h_thresh, v_thresh)
-
-#     y_proj = (mask_smoothed.sum(axis=1) > 0).astype(np.int8)
-#     y_diff = np.diff(np.concatenate(([0], y_proj, [0])))
-#     y_starts = np.where(y_diff == 1)[0]
-#     y_ends = np.where(y_diff == -1)[0] - 1
-
-#     bands = []
-#     for ys, ye in zip(y_starts, y_ends):
-#         line_mask = mask_smoothed[ys:ye + 1, :]
-#         x_proj = (line_mask.sum(axis=0) > 0).astype(np.int8)
-#         x_diff = np.diff(np.concatenate(([0], x_proj, [0])))
-#         x_starts = np.where(x_diff == 1)[0]
-#         x_ends = np.where(x_diff == -1)[0] - 1
-
-#         for xs, xe in zip(x_starts, x_ends):
-#             if (xe - xs) < 2 or (ye - ys) < 2:
-#                 continue
-
-#             bx0 = (xs / scale) + ix0 - 10
-#             bx1 = (xe / scale) + ix0 - 10
-#             by0 = (ys / scale) + iy0 - 10
-#             by1 = (ye / scale) + iy0 - 10
-
-#             selected_strokes = []
-#             for i, s in enumerate(strokes):
-#                 if len(s) == 0:
-#                     continue
-#                 sx0, sy0 = float(s[:, 0].min()), float(s[:, 1].min())
-#                 sx1, sy1 = float(s[:, 0].max()), float(s[:, 1].max())
-
-#                 cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
-
-#                 if bx0 <= cx <= bx1 and by0 <= cy <= by1:
-#                     selected_strokes.append(i)
-#                 else:
-#                     inter_x0 = max(bx0, sx0)
-#                     inter_y0 = max(by0, sy0)
-#                     inter_x1 = min(bx1, sx1)
-#                     inter_y1 = min(by1, sy1)
-#                     if inter_x1 > inter_x0 and inter_y1 > inter_y0:
-#                         inter_area = (inter_x1 - inter_x0) * (inter_y1 - inter_y0)
-#                         stroke_area = (sx1 - sx0) * (sy1 - sy0)
-#                         if inter_area / max(stroke_area, 1e-6) > 0.3:
-#                             selected_strokes.append(i)
-
-#             if selected_strokes:
-#                 bands.append(selected_strokes)
-
-#     new_bands = []
-#     for stroke_ids in bands:
-#         bbox = band_bbox(strokes, stroke_ids)
-#         if not bbox:
-#             continue
-#         new_bands.append({
-#             "id": f"cv_band_{uuid.uuid4().hex[:8]}",
-#             "stroke_ids": stroke_ids,
-#             "bbox": bbox,
-#             "polylines": [downsample_polyline(strokes[sid]) for sid in stroke_ids],
-#             "target_latex": "PENDING",
-#             "text": "PENDING",
-#             "type": "TEXT",
-#         })
-
-#     label_path = LABELS_DIR / _label_filename(key)
-#     existing = (json.loads(label_path.read_text(encoding="utf-8"))
-#                 if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []})
-#     existing["bands"] = new_bands
-#     existing["links"] = []
-#     label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-
-#     tex = c["tex"].read_text(errors="replace")
-#     blocks = segment_tex(tex)
-#     block_data = [{"id": b.id, "kind": b.kind, "start": b.start,
-#                    "end": b.end, "text": b.text} for b in blocks]
-
-#     all_strokes_data = []
-#     for i, s in enumerate(strokes):
-#         if len(s) == 0:
-#             continue
-#         s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()),
-#                   float(s[:, 0].max()), float(s[:, 1].max())]
-#         pl = downsample_polyline(s)
-#         if pl:
-#             all_strokes_data.append({"id": i, "bbox": s_bbox, "polylines": [pl]})
-
-#     return jsonify({
-#         "bands": existing["bands"],
-#         "links": existing["links"],
-#         "tex_blocks": block_data,
-#         "page_size": _page_size(c["pdf"]),
-#         "ink_bbox": all_bbox(strokes),
-#         "pdf_ink_bbox": _pdf_ink_bbox(c["pdf"]),
-#         "n_strokes": len(strokes),
-#         "all_strokes": all_strokes_data,
-#         "pdf_texts": _pdf_text_spans(c["pdf"]),
-#     })
-
-
 @app.route("/api/courses/<path:key>/auto_label", methods=["POST"])
 def auto_label(key):
-    import uuid
-    import tempfile
-    import os
+    data = request.get_json(silent=True) or {}
+    strategy = data.get("strategy", "hybrid")
+    if strategy != "hybrid":
+        return jsonify({"error": "only 'hybrid' strategy is supported"}), 400
+
     c = _get_course(key)
-    
     doc = pymupdf.open(c["pdf"])
     page = doc[0]
-    
     strokes = parse_inkml(c["inkml"])
-    
-    pdf_ink_bbox = _pdf_ink_bbox(c["pdf"]) 
-    ink_bbox = all_bbox(strokes)           
+    pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
+    ink_bbox = all_bbox(strokes)
     if not pdf_ink_bbox or not ink_bbox:
         return jsonify({"error": "Missing bounding box data."}), 500
 
-    px0, py0, px1, py1 = pdf_ink_bbox
-    ix0, iy0, ix1, iy1 = ink_bbox
-    sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
-    sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
+    try:
+        kraken_python = _kraken_python_command()
+    except FileNotFoundError as error:
+        return jsonify({"error": str(error)}), 503
 
-    dpi = 150
-    pix = page.get_pixmap(dpi=dpi)
-    
-    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp_img:
-        pix.save(tmp_img.name)
-        tmp_img_path = tmp_img.name
+    yolo_dpi = _choose_tiled_dpi(page.rect)
+    kraken_dpi = _choose_kraken_dpi(page.rect)
+    try:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            kraken_image = Path(temp_dir) / "kraken_page.png"
+            kraken_pix = page.get_pixmap(dpi=kraken_dpi)
+            kraken_pix.save(str(kraken_image))
+            yolo_image = kraken_image
+            if yolo_dpi != kraken_dpi:
+                yolo_image = Path(temp_dir) / "yolo_page.png"
+                page.get_pixmap(dpi=yolo_dpi).save(str(yolo_image))
+
+            full_yolo_result = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "doclayout_worker.py"),
+                    str(kraken_image),
+                    "--strategy",
+                    "full",
+                ],
+                cwd=HERE,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=180,
+            )
+            tiled_yolo_result = subprocess.run(
+                [
+                    sys.executable,
+                    str(HERE / "doclayout_worker.py"),
+                    str(yolo_image),
+                    "--strategy",
+                    "tiled",
+                ],
+                cwd=HERE,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=300,
+            )
+            kraken_result = subprocess.run(
+                kraken_python + [str(HERE / "kraken_worker.py"), str(kraken_image)],
+                cwd=HERE,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=240,
+            )
+    except subprocess.TimeoutExpired as error:
+        worker = "Kraken" if "kraken_worker.py" in str(error.cmd) else "DocLayout-YOLO"
+        return jsonify({"error": f"{worker} timed out while creating region proposals."}), 504
+    except subprocess.CalledProcessError as error:
+        worker = "Kraken" if "kraken_worker.py" in str(error.cmd) else "DocLayout-YOLO"
+        details = (error.stderr or error.stdout or str(error))[-1500:]
+        return jsonify({"error": f"{worker} failed: {details}"}), 502
 
     try:
-        result = subprocess.run(
-            ["conda", "run", "-n", "kraken_env", "python", "kraken_worker.py", tmp_img_path],
-            capture_output=True, text=True, check=True
-        )
-        kraken_boxes = json.loads(result.stdout)
-    except subprocess.CalledProcessError as e:
-        print(f"Kraken failed: {e.stderr}")
-        return jsonify({"error": f"Kraken segmentation failed: {e.stderr[:200]}"}), 500
-    except Exception as e:
-        print(f"Subprocess error: {e}")
-        return jsonify({"error": f"Failed to run Kraken: {str(e)}"}), 500
-    finally:
-        if os.path.exists(tmp_img_path):
-            os.remove(tmp_img_path)
+        yolo_data_by_strategy = {
+            "full": json.loads(full_yolo_result.stdout),
+        }
+        if tiled_yolo_result is not None:
+            yolo_data_by_strategy["tiled"] = json.loads(tiled_yolo_result.stdout)
+        kraken_data = json.loads(kraken_result.stdout)
+    except json.JSONDecodeError as error:
+        return jsonify({"error": f"A region worker returned invalid JSON: {error}"}), 502
 
-    new_bands = []
-    scale_factor = 72.0 / dpi
+    page_width, page_height = page.rect.width, page.rect.height
+    kraken_width, kraken_height = kraken_pix.width, kraken_pix.height
 
-    for i, k_box in enumerate(kraken_boxes):
-        k_x0, k_y0, k_x1, k_y1 = k_box
-        
-        pdf_x0 = k_x0 * scale_factor
-        pdf_y0 = k_y0 * scale_factor
-        pdf_x1 = k_x1 * scale_factor
-        pdf_y1 = k_y1 * scale_factor
+    def to_pdf_bbox(pixel_bbox, image_width, image_height):
+        x0, y0, x1, y1 = pixel_bbox
+        return [
+            max(0.0, min(page_width, x0 * page_width / image_width)),
+            max(0.0, min(page_height, y0 * page_height / image_height)),
+            max(0.0, min(page_width, x1 * page_width / image_width)),
+            max(0.0, min(page_height, y1 * page_height / image_height)),
+        ]
 
-        bx0 = ((pdf_x0 - px0) / sx) + ix0
-        by0 = ((pdf_y0 - py0) / sy) + iy0
-        bx1 = ((pdf_x1 - px0) / sx) + ix0
-        by1 = ((pdf_y1 - py0) / sy) + iy0
-
-        selected_strokes = []
-        for idx, s in enumerate(strokes):
-            if len(s) == 0: continue
-            sx0, sy0 = float(s[:, 0].min()), float(s[:, 1].min())
-            sx1, sy1 = float(s[:, 0].max()), float(s[:, 1].max())
-            
-            cx, cy = (sx0 + sx1) / 2, (sy0 + sy1) / 2
-            
-            if bx0 <= cx <= bx1 and by0 <= cy <= by1:
-                selected_strokes.append(idx)
-            else:
-                inter_x0 = max(bx0, sx0)
-                inter_y0 = max(by0, sy0)
-                inter_x1 = min(bx1, sx1)
-                inter_y1 = min(by1, sy1)
-                if inter_x1 > inter_x0 and inter_y1 > inter_y0:
-                    inter_area = (inter_x1 - inter_x0) * (inter_y1 - inter_y0)
-                    stroke_area = (sx1 - sx0) * (sy1 - sy0)
-                    if inter_area / max(stroke_area, 1e-6) > 0.3:
-                        selected_strokes.append(idx)
-
-        if selected_strokes:
-            bbox = band_bbox(strokes, selected_strokes)
-            if not bbox: continue
-            
-            new_bands.append({
-                "id": f"kraken_band_{uuid.uuid4().hex[:8]}",
-                "stroke_ids": selected_strokes,
-                "bbox": bbox,
-                "polylines": [downsample_polyline(strokes[sid]) for sid in selected_strokes],
-                "target_latex": "PENDING",
-                "text": "PENDING",
-                "type": "TEXT"
+    supported_classes = {"formula", "table", "image", "graph", "annotation"}
+    proposals = []
+    raw_detections = []
+    for inference_strategy, yolo_data in yolo_data_by_strategy.items():
+        image_width, image_height = yolo_data["image_size"]
+        inference_dpi = kraken_dpi if inference_strategy == "full" else yolo_dpi
+        for detection in yolo_data["detections"]:
+            class_name = detection["class_name"]
+            supported = class_name.lower() in supported_classes
+            pixel_bbox = detection["bbox"]
+            pdf_bbox = to_pdf_bbox(pixel_bbox, image_width, image_height)
+            raw_detections.append({
+                "id": f"yolo_raw_{len(raw_detections):03d}",
+                "source": "yolo",
+                "inference_strategy": inference_strategy,
+                "class_name": class_name,
+                "confidence": detection["confidence"],
+                "bbox_pdf": pdf_bbox,
+                "bbox_px": pixel_bbox,
+                "image_size": [image_width, image_height],
+                "dpi": inference_dpi,
+                "tile_id": detection.get("tile_id"),
+                "used_for_proposal": supported,
             })
+            if supported:
+                proposals.append({
+                    "source": "yolo",
+                    "detector_class": class_name,
+                    "detector_conf": detection["confidence"],
+                    "detector_bbox_pdf": pdf_bbox,
+                    "detector_bbox_px": pixel_bbox,
+                    "detector_dpi": inference_dpi,
+                    "region_kind": _region_kind("yolo", class_name),
+                })
+
+    for detection in kraken_data["detections"]:
+        pixel_bbox = detection["bbox"]
+        pdf_bbox = to_pdf_bbox(pixel_bbox, kraken_width, kraken_height)
+        raw_detections.append({
+            "id": f"kraken_raw_{len(raw_detections):03d}",
+            "source": "kraken",
+            "class_name": "text",
+            "confidence": None,
+            "bbox_pdf": pdf_bbox,
+            "bbox_px": pixel_bbox,
+            "image_size": [kraken_width, kraken_height],
+            "dpi": kraken_dpi,
+            "used_for_proposal": True,
+        })
+        proposals.append({
+            "source": "kraken",
+            "detector_class": "text",
+            "detector_conf": None,
+            "detector_bbox_pdf": pdf_bbox,
+            "detector_bbox_px": pixel_bbox,
+            "detector_dpi": kraken_dpi,
+            "region_kind": "text",
+        })
+
+    new_bands = _make_proposed_bands(proposals, strokes, ink_bbox, pdf_ink_bbox)
+    pdf_texts = _pdf_text_spans(c["pdf"])
+    pdf_text_bands = _make_pdf_text_bands(pdf_texts, ink_bbox, pdf_ink_bbox)
+    new_bands.extend(pdf_text_bands)
+    new_bands.sort(key=lambda band: (band["bbox"][1], band["bbox"][0], band["source"]))
 
     label_path = LABELS_DIR / _label_filename(key)
-    existing = json.loads(label_path.read_text(encoding="utf-8")) if label_path.exists() else {"bands": [], "tex_blocks": [], "links": []}
-    
+    existing = (
+        json.loads(label_path.read_text(encoding="utf-8"))
+        if label_path.exists()
+        else {"bands": [], "tex_blocks": [], "links": []}
+    )
+
     existing["bands"] = new_bands
     existing["links"] = []
-    label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    existing["detector_detections"] = raw_detections
+    existing["proposal_diagnostics"] = {
+        "strategy": strategy,
+        "yolo_dpi": yolo_dpi,
+        "kraken_dpi": kraken_dpi,
+        "tile_size": 1024 if strategy == "hybrid" else None,
+        "tile_overlap": 0.25 if strategy == "hybrid" else None,
+        "yolo_class_names": yolo_data_by_strategy["full"]["class_names"],
+        "yolo_full_detections": len(yolo_data_by_strategy["full"]["detections"]),
+        "yolo_tiled_detections": (
+            len(yolo_data_by_strategy["tiled"]["detections"])
+            if "tiled" in yolo_data_by_strategy else 0
+        ),
+        "yolo_detections": sum(
+            len(result["detections"]) for result in yolo_data_by_strategy.values()
+        ),
+        "yolo_used": sum(
+            1 for detection in raw_detections
+            if detection["source"] == "yolo" and detection["used_for_proposal"]
+        ),
+        "kraken_detections": len(kraken_data["detections"]),
+        "bands_with_strokes": sum(bool(band.get("stroke_ids")) for band in new_bands),
+        "pdf_text_bands": len(pdf_text_bands),
+    }
 
     tex = c["tex"].read_text(errors="replace")
     blocks = segment_tex(tex)
-    block_data = [{"id": b.id, "kind": b.kind, "start": b.start,
-                   "end": b.end, "text": b.text} for b in blocks]
-                   
+    block_data = [
+        {"id": b.id, "kind": b.kind, "start": b.start, "end": b.end, "text": b.text}
+        for b in blocks
+    ]
+    existing["tex_blocks"] = block_data
+    proposal_path = LABELS_DIR / "proposals" / strategy / _label_filename(key)
+    proposal_path.parent.mkdir(parents=True, exist_ok=True)
+    proposal_path.write_text(json.dumps({
+        "course_key": key,
+        "strategy": strategy,
+        "bands": new_bands,
+        "detector_detections": raw_detections,
+        "proposal_diagnostics": existing["proposal_diagnostics"],
+    }, indent=2), encoding="utf-8")
+    label_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+
     all_strokes_data = []
     for i, s in enumerate(strokes):
-        if len(s) == 0: continue
-        s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()), float(s[:, 0].max()), float(s[:, 1].max())]
+        if len(s) == 0:
+            continue
+        s_bbox = [float(s[:, 0].min()), float(s[:, 1].min()),
+                  float(s[:, 0].max()), float(s[:, 1].max())]
         pl = downsample_polyline(s)
         if pl:
             all_strokes_data.append({"id": i, "bbox": s_bbox, "polylines": [pl]})
@@ -762,14 +699,192 @@ def auto_label(key):
     return jsonify({
         "bands": existing["bands"],
         "links": existing["links"],
+        "detector_detections": raw_detections,
+        "proposal_diagnostics": existing["proposal_diagnostics"],
         "tex_blocks": block_data,
         "page_size": _page_size(c["pdf"]),
         "ink_bbox": all_bbox(strokes),
         "pdf_ink_bbox": _pdf_ink_bbox(c["pdf"]),
         "n_strokes": len(strokes),
         "all_strokes": all_strokes_data,
-        "pdf_texts": _pdf_text_spans(c["pdf"]),
+        "pdf_texts": pdf_texts,
     })
+
+@app.route("/api/courses/<path:key>/gpt_associate", methods=["POST"])
+def gpt_associate(key):
+    c = _get_course(key)
+    data = request.get_json() or {}
+    bands = data.get("bands", [])
+    if not bands:
+        return jsonify({"error": "Missing bands"}), 400
+
+    strokes = parse_inkml(c["inkml"])
+    ink_bbox = all_bbox(strokes)
+    pdf_ink_bbox = _pdf_ink_bbox(c["pdf"])
+    if not ink_bbox or not pdf_ink_bbox:
+        return jsonify({"error": "Missing coordinate mapping data."}), 500
+
+    if not isinstance(bands, list):
+        return jsonify({"error": "bands must be a list"}), 400
+    active_bands = [band for band in bands if isinstance(band, dict) and not band.get("ignored", False)]
+    if not active_bands:
+        return jsonify({"error": "No active bands to match."}), 400
+    band_ids = [band.get("id") for band in active_bands]
+    if any(not isinstance(band_id, str) or not band_id for band_id in band_ids):
+        return jsonify({"error": "Every active band must have a non-empty ID."}), 400
+    if len(set(band_ids)) != len(band_ids):
+        return jsonify({"error": "Band IDs must be unique."}), 400
+    for band in active_bands:
+        bbox = band.get("bbox")
+        if (
+            not isinstance(bbox, list)
+            or len(bbox) != 4
+            or not all(isinstance(value, (int, float)) and math.isfinite(value) for value in bbox)
+            or bbox[2] <= bbox[0]
+            or bbox[3] <= bbox[1]
+        ):
+            return jsonify({"error": f"Band {band.get('id', '(unknown)')} has an invalid bounding box."}), 400
+
+    tex = c["tex"].read_text(errors="replace")
+    parsed_blocks = segment_tex(tex)
+    tex_blocks = [
+        {"id": block.id, "kind": block.kind, "text": block.text}
+        for block in parsed_blocks
+    ]
+    if not tex_blocks:
+        return jsonify({"error": "No TeX blocks are available for matching."}), 400
+    if not os.environ.get("OPENAI_API_KEY"):
+        return jsonify({"error": "OPENAI_API_KEY is not configured."}), 503
+
+    doc = pymupdf.open(c["pdf"])
+    page = doc[0]
+    px0, py0, px1, py1 = pdf_ink_bbox
+    ix0, iy0, ix1, iy1 = ink_bbox
+    sx = (px1 - px0) / max(ix1 - ix0, 1e-6)
+    sy = (py1 - py0) / max(iy1 - iy0, 1e-6)
+
+    kind_map = {
+        "text": {"text", "list"},
+        "equation": {"math", "tikz"},
+        "diagram": {"tikz", "figure", "table", "math"},
+        "table": {"table", "tikz"},
+    }
+    ordered_bands = sorted(
+        active_bands,
+        key=lambda band: (band["bbox"][1] + band["bbox"][3]) / 2,
+    )
+    candidates_by_band = {}
+    candidate_ids_by_band = {}
+    for index, band in enumerate(ordered_bands):
+        matching = [
+            block for block in tex_blocks
+            if block["kind"] in kind_map.get(band.get("region_kind"), set())
+        ]
+        if not matching:
+            matching = tex_blocks
+        if len(matching) > 8:
+            expected = round(
+                index / max(len(ordered_bands) - 1, 1) * (len(matching) - 1)
+            )
+            start = max(0, min(len(matching) - 8, expected - 3))
+            matching = matching[start:start + 8]
+        candidates_by_band[band["id"]] = matching
+        candidate_ids_by_band[band["id"]] = {block["id"] for block in matching}
+
+    def make_crop(band):
+        bx0, by0, bx1, by1 = band["bbox"]
+        pdf_x0, pdf_y0 = (bx0 - ix0) * sx + px0, (by0 - iy0) * sy + py0
+        pdf_x1, pdf_y1 = (bx1 - ix0) * sx + px0, (by1 - iy0) * sy + py0
+        padding = max(18.0, (pdf_x1 - pdf_x0) * 0.2, (pdf_y1 - pdf_y0) * 0.2)
+        crop = pymupdf.Rect(
+            max(page.rect.x0, pdf_x0 - padding),
+            max(page.rect.y0, pdf_y0 - padding),
+            min(page.rect.x1, pdf_x1 + padding),
+            min(page.rect.y1, pdf_y1 + padding),
+        )
+        pixmap = page.get_pixmap(dpi=200, clip=crop)
+        image = Image.open(io.BytesIO(pixmap.tobytes("png"))).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((1, 1, image.width - 2, image.height - 2), outline="#dc2626", width=4)
+        draw.text((8, 8), str(band["id"]), fill="#dc2626", stroke_width=2, stroke_fill="white")
+        encoded = io.BytesIO()
+        image.save(encoded, format="JPEG", quality=85)
+        return base64.b64encode(encoded.getvalue()).decode("ascii")
+
+    client = OpenAI(api_key=os.environ.get("OPENAI_API_KEY"))
+    allowed_band_ids = {band["id"] for band in active_bands}
+    new_links = []
+    seen_links = set()
+    for batch_start in range(0, len(ordered_bands), 4):
+        batch = ordered_bands[batch_start:batch_start + 4]
+        descriptions = []
+        content = []
+        for band in batch:
+            band_candidates = candidates_by_band[band["id"]]
+            descriptions.append(
+                f"Band {band['id']} (region kind: {band.get('region_kind', 'unknown')}) "
+                f"can match only these TeX blocks:\n" + "\n".join(
+                    f"- {block['id']} ({block['kind']}): {block['text'][:1200]}"
+                    for block in band_candidates
+                )
+            )
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{make_crop(band)}"},
+            })
+
+        prompt = f"""
+Each attached image is a padded local crop for one handwritten region. Its red border label is the exact band ID.
+Match a band only to one of the TeX block IDs explicitly listed for that band below.
+Use the local visual evidence and TeX content. Prefer granular child regions over overlapping containers,
+do not reuse a block for substantially overlapping bands, and omit uncertain matches.
+Return a JSON object with a "links" array; each link must contain exact "band_id", exact
+"tex_block_id", and a brief "reasoning" sentence.
+
+{chr(10).join(descriptions)}
+"""
+        content.insert(0, {"type": "text", "text": prompt})
+        response = client.chat.completions.create(
+            model="gpt-4o",
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": "Match handwritten document crops to supplied TeX blocks. Never invent IDs."},
+                {"role": "user", "content": content},
+            ],
+            max_tokens=2500,
+            temperature=0.0,
+        )
+        response_content = response.choices[0].message.content
+        if not isinstance(response_content, str):
+            return jsonify({"error": "GPT returned an empty response."}), 502
+        try:
+            result = json.loads(response_content)
+        except json.JSONDecodeError as error:
+            return jsonify({"error": f"GPT returned invalid JSON: {error}"}), 502
+        returned_links = result.get("links", []) if isinstance(result, dict) else []
+        if not isinstance(returned_links, list):
+            return jsonify({"error": "GPT response must contain a links array."}), 502
+        for item in returned_links:
+            if not isinstance(item, dict):
+                continue
+            band_id = item.get("band_id")
+            tex_block_id = item.get("tex_block_id")
+            if (
+                band_id not in allowed_band_ids
+                or tex_block_id not in candidate_ids_by_band.get(band_id, set())
+                or (band_id, tex_block_id) in seen_links
+            ):
+                continue
+            seen_links.add((band_id, tex_block_id))
+            new_links.append({
+                "id": f"gpt_{len(new_links)}",
+                "band_ids": [band_id],
+                "tex_block_ids": [tex_block_id],
+                "type": "GPT",
+                "meta": {"reasoning": str(item.get("reasoning", ""))},
+            })
+
+    return jsonify({"links": new_links})
 
 @app.route("/api/courses/<path:key>/labels", methods=["GET", "POST"])
 def api_labels(key):

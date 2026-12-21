@@ -4,111 +4,293 @@
   <meta charset="utf-8">
   <title>Ink to TikZ labeler</title>
   <style>
+    :root {
+      color-scheme: light;
+      --sidebar-width: 258px;
+      --sidebar-collapsed-width: 72px;
+      --ink: #182230;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --surface: #fff;
+      --canvas: #f1f5f9;
+      --green: #059669;
+    }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%;
-                 font-family: -apple-system, system-ui, sans-serif; font-size: 13px; }
-    body { display: flex; flex-direction: column; }
-
-    header {
-      padding: 8px 12px; background: #1e1e1e; color: #eee;
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      border-bottom: 1px solid #333;
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body {
+      overflow: hidden; background: var(--canvas); color: var(--ink);
+      font: 13px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
-    header label { display: flex; align-items: center; gap: 4px; color: #ccc; }
-    header select, header input, header button {
-      font-size: 13px; padding: 4px 6px; border: 1px solid #444;
-      background: #2a2a2a; color: #eee; border-radius: 4px;
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+
+    #toolbar-sidebar {
+      position: fixed; inset: 0 auto 0 0; z-index: 20;
+      width: var(--sidebar-width); display: flex; flex-direction: column; gap: 18px;
+      padding: 16px 14px; overflow-x: hidden; overflow-y: auto;
+      color: #e2e8f0; background: #111827; border-right: 1px solid #253044;
+      transition: width .18s ease, padding .18s ease;
     }
-    header button { cursor: pointer; }
-    header button.primary { background: #2a6; border-color: #2a6; color: white; }
-    header button.primary:disabled { background: #333; border-color: #444;
-                                    color: #888; cursor: not-allowed; }
-    header button.danger  { background: #a33; border-color: #a33; }
+    .sidebar-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .brand { min-width: 0; color: #fff; font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
+    .sidebar-toggle, .icon-button {
+      display: inline-grid; place-items: center; flex: 0 0 auto;
+      width: 34px; height: 34px; padding: 0; color: #dbeafe;
+      background: #263449; border: 1px solid #394a61; border-radius: 9px;
+    }
+    .sidebar-toggle:hover, .icon-button:hover { background: #33465f; }
+    .sidebar-group { display: flex; flex-direction: column; gap: 8px; }
+    .sidebar-label {
+      margin: 0 0 2px; color: #91a1b7; font-size: 10px; font-weight: 700;
+      letter-spacing: .12em; text-transform: uppercase;
+    }
+    .course-label, .setting-field { display: flex; flex-direction: column; gap: 5px; color: #cbd5e1; }
+    #course-select, #toolbar-sidebar input, #toolbar-sidebar select {
+      width: 100%; min-width: 0; padding: 8px 9px; color: #f8fafc;
+      background: #1e293b; border: 1px solid #3b4b60; border-radius: 8px;
+    }
+    .tool-button {
+      display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px;
+      padding: 9px 10px; color: #e2e8f0; text-align: left;
+      background: #1e293b; border: 1px solid #334155; border-radius: 9px;
+      transition: background .15s, border-color .15s, transform .15s;
+    }
+    .tool-button:hover:not(:disabled) { background: #29394e; border-color: #52657e; }
+    .tool-button:active:not(:disabled) { transform: translateY(1px); }
+    .tool-button:disabled { opacity: .48; cursor: not-allowed; }
+    .tool-button.primary { color: #fff; background: #6d28d9; border-color: #7c3aed; }
+    .tool-button.primary:hover:not(:disabled) { background: #5b21b6; }
+    .tool-button.success { color: #fff; background: var(--green); border-color: #10b981; }
+    .tool-button.success:hover:not(:disabled) { background: #047857; }
+    .tool-button.active-tool {
+      color: #d1fae5; background: #064e3b; border-color: #10b981;
+      box-shadow: inset 3px 0 #34d399;
+    }
+    .sidebar-spacer { flex: 1; min-height: 12px; }
+    .settings-details, .utility-details { border-top: 1px solid #334155; padding-top: 10px; }
+    .settings-details summary, .utility-details summary {
+      padding: 3px 0; color: #cbd5e1; cursor: pointer; font-weight: 600;
+    }
+    .settings-content { display: grid; gap: 9px; padding-top: 10px; }
+    .settings-content input, .settings-content select { padding: 6px 8px !important; }
+    .settings-actions { display: grid; gap: 7px; padding-top: 4px; }
+    .secondary-button {
+      width: 100%; padding: 7px 9px; color: #dbe4f0; text-align: left;
+      background: transparent; border: 1px solid #3b4b60; border-radius: 8px;
+    }
+    .secondary-button:hover:not(:disabled) { background: #1e293b; }
+    .secondary-button:disabled { opacity: .45; cursor: not-allowed; }
+    .secondary-button.danger { color: #fecaca; border-color: #7f1d1d; }
+    #status {
+      display: block; overflow-wrap: anywhere; color: #94a3b8;
+      font-size: 11px; line-height: 1.5;
+    }
 
-    main { flex: 1; display: flex; min-height: 0; }
+    body.sidebar-collapsed #toolbar-sidebar { width: var(--sidebar-collapsed-width); padding: 14px 10px; }
+    body.sidebar-collapsed .brand,
+    body.sidebar-collapsed .sidebar-label,
+    body.sidebar-collapsed .course-label,
+    body.sidebar-collapsed .tool-label,
+    body.sidebar-collapsed .settings-details,
+    body.sidebar-collapsed .utility-details,
+    body.sidebar-collapsed #status { display: none; }
+    body.sidebar-collapsed .sidebar-heading { justify-content: center; }
+    body.sidebar-collapsed .sidebar-group { align-items: center; }
+    body.sidebar-collapsed .tool-button {
+      justify-content: center; padding: 8px 4px; font-size: 10px; font-weight: 600;
+      text-align: center;
+    }
+    body.sidebar-collapsed #auto-label-btn::after { content: "AI"; }
+    body.sidebar-collapsed #toggle-draw-btn::after { content: "DRAW"; }
+    body.sidebar-collapsed #save-btn::after { content: "SAVE"; }
+    body.sidebar-collapsed #gpt-match-btn::after { content: "GPT"; }
+    body.sidebar-collapsed .sidebar-spacer { min-height: 0; }
 
-    #pdf-pane { flex: 1.2; overflow: auto; background: #eaeaea; padding: 12px; }
-    #pdf-wrap { position: relative; display: inline-block; }
-    #pdf-img { display: block; }
+    #app-shell {
+      position: relative; height: 100%; margin-left: var(--sidebar-width);
+      display: flex; flex-direction: column; min-width: 0;
+      transition: margin-left .18s ease;
+    }
+    body.sidebar-collapsed #app-shell { margin-left: var(--sidebar-collapsed-width); }
+    #app-shell.is-loading > main,
+    #app-shell.is-loading > #links-pane { visibility: hidden; }
+    #loading-overlay {
+      position: absolute; inset: 0; z-index: 18; display: none;
+      align-items: center; justify-content: center;
+      color: #334155; background: rgba(241, 245, 249, .96);
+    }
+    #app-shell.is-loading > #loading-overlay { display: flex; }
+    .loading-content {
+      display: flex; flex-direction: column; align-items: center; gap: 12px;
+      max-width: min(440px, calc(100% - 32px)); padding: 24px;
+      text-align: center; background: #fff; border: 1px solid #e2e8f0;
+      border-radius: 14px; box-shadow: 0 12px 32px #0f172a18;
+    }
+    .loading-spinner {
+      width: 38px; height: 38px; border: 4px solid #dbeafe;
+      border-top-color: #2563eb; border-radius: 50%;
+      animation: workspace-spin .8s linear infinite;
+    }
+    #loading-overlay.load-error { color: #991b1b; }
+    #loading-overlay.load-error .loading-spinner { display: none; }
+    @keyframes workspace-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) {
+      .loading-spinner { animation: none; }
+    }
+    main { flex: 1; display: flex; min-height: 0; min-width: 0; }
+    #pdf-pane {
+      position: relative; flex: 1 1 62%; min-width: 0; min-height: 0;
+      overflow: auto; padding: 22px; background: #e8edf4;
+      scrollbar-color: #aab7c8 transparent;
+    }
+    #pdf-controls {
+      position: sticky; top: 0; z-index: 12; display: flex; justify-content: flex-end;
+      gap: 5px; margin: -8px -8px 10px 0; pointer-events: none;
+    }
+    #pdf-controls button {
+      pointer-events: auto; width: 34px; height: 34px; color: #334155;
+      background: rgba(255,255,255,.94); border: 1px solid #cbd5e1;
+      border-radius: 9px; box-shadow: 0 2px 8px #0f172a18; font-size: 18px;
+    }
+    #pdf-controls button:hover { background: #fff; }
+    #zoom-level { align-self: center; min-width: 42px; color: #475569; text-align: center; font-size: 11px; }
+    #pdf-stage { min-width: 100%; min-height: calc(100% - 38px); width: max-content; }
+    #pdf-wrap {
+      position: relative; display: block; width: max-content; margin: 0 auto;
+      box-shadow: 0 8px 28px #0f172a20; background: white;
+    }
+    #pdf-img { display: block; max-width: 100%; height: auto; }
     .band-overlay {
-      position: absolute; border: 2px solid #d00;
-      background: rgba(220, 0, 0, 0.06);
+      position: absolute; border: 2px solid var(--region-kind-color, #64748b);
+      background: var(--region-kind-fill, #64748b14);
       cursor: pointer; box-sizing: border-box;
       transition: background 0.1s, border-color 0.1s;
     }
-    .band-overlay:hover { background: rgba(220, 0, 0, 0.15); }
+    .band-overlay:hover { background: var(--region-kind-fill-hover, #64748b26); }
     .band-overlay.selected {
-      background: rgba(0, 170, 0, 0.25); border-color: #080;
+      outline: 2px solid #fff; outline-offset: -4px;
+      box-shadow: 0 0 0 2px #16a34a;
     }
     .band-overlay.linked {
       border-color: #0a0; border-style: dashed;
     }
 
-    #bands-pane { flex: 0.8; overflow-y: auto; border-left: 1px solid #ccc;
-                  background: #fafafa; }
-    #tex-pane { flex: 1; overflow-y: auto; border-left: 1px solid #ccc;
-                background: #fff; }
-
+    #right-pane {
+      flex: 0 0 min(38%, 680px); min-width: min(max(300px, 38%), 680px);
+      max-width: 78%; min-height: 0;
+      display: flex; flex-direction: column; background: var(--surface);
+      border-left: 1px solid var(--line);
+    }
+    #pane-resizer {
+      position: relative; z-index: 3; flex: 0 0 9px; padding: 0;
+      cursor: col-resize; touch-action: none; background: #e8edf4;
+      border: 0; border-right: 1px solid #d5deea; border-left: 1px solid #d5deea;
+    }
+    #pane-resizer::after {
+      content: ""; position: absolute; top: 50%; left: 3px; width: 1px; height: 34px;
+      background: #94a3b8; box-shadow: 2px 0 #94a3b8, 4px 0 #94a3b8;
+      transform: translateY(-50%);
+    }
+    #pane-resizer:hover, #pane-resizer:focus-visible { background: #dbeafe; outline: none; }
+    body.resizing-panes { cursor: col-resize; user-select: none; }
+    #bands-pane, #tex-pane { min-height: 0; overflow: auto; background: var(--surface); }
+    #bands-pane {
+      flex: 1 1 48%; min-height: 150px; resize: vertical;
+      border-bottom: 3px solid #dce3ec;
+    }
+    #tex-pane { flex: 1 1 52%; }
     .pane-title {
-      position: sticky; top: 0; background: #f0f0f0; font-weight: 600;
-      padding: 6px 10px; border-bottom: 1px solid #ccc; z-index: 1;
-      font-size: 12px; color: #444;
+      position: sticky; top: 0; display: flex; align-items: center;
+      justify-content: space-between; gap: 8px; background: #f8fafc;
+      font-weight: 700; padding: 10px 13px; border-bottom: 1px solid var(--line);
+      z-index: 1; font-size: 12px; color: #334155;
     }
-
+    .pane-size-controls { display: flex; gap: 5px; }
+    .pane-size-controls button {
+      display: grid; place-items: center; width: 26px; height: 25px;
+      padding: 0; color: #475569; background: #fff; border: 1px solid #cbd5e1;
+      border-radius: 6px; cursor: pointer;
+    }
+    .pane-size-controls button:hover { color: #1d4ed8; background: #eff6ff; }
     .band-row {
-      display: flex; align-items: center; gap: 8px; padding: 4px 8px;
-      border-bottom: 1px solid #eee; cursor: pointer;
+      display: flex; align-items: center; gap: 8px; padding: 7px 10px;
+      border-bottom: 1px solid #f1f5f9; cursor: pointer;
     }
-    .band-row:hover { background: #eff; }
-    .band-row.selected { background: #dfd; }
-    .band-row.linked { background: #ffe; }
-    .band-row .band-id { font-family: monospace; font-size: 11px; color: #555;
-                         min-width: 46px; }
-    .band-row .band-meta { font-size: 11px; color: #888; }
-    .band-row svg { background: white; border: 1px solid #ddd; border-radius: 3px;
-                    flex-shrink: 0; }
-
+    .band-row:hover { background: #f1f8ff; }
+    .band-row.selected { background: #dcfce7; }
+    .band-row.linked { background: #fef9c3; }
+    .band-row .band-id { min-width: 54px; color: #475569; font: 11px ui-monospace, monospace; }
+    .band-row .band-meta { color: #64748b; font-size: 11px; }
+    .band-row svg { flex-shrink: 0; background: white; border: 1px solid #e2e8f0; border-radius: 4px; }
+    .band-row .region-kind-swatch {
+      flex: 0 0 10px; width: 10px; height: 10px; border: 1px solid #0f172a30;
+      border-radius: 2px;
+    }
+    .band-row.ignored { opacity: .58; }
+    .band-row select, .band-row button.region-action {
+      flex: 0 0 auto; padding: 4px 6px; color: #475569; background: #fff;
+      border: 1px solid #cbd5e1; border-radius: 6px; font-size: 10px;
+    }
+    .band-row button.region-action:hover { background: #eff6ff; }
+    .band-row button.region-action.is-ignored { color: #92400e; background: #fef3c7; }
+    .detector-overlay {
+      position: absolute; z-index: 4; border: 2px dashed #2563eb;
+      background: rgba(37, 99, 235, .04); pointer-events: none;
+    }
+    .detector-overlay.kraken { border-color: #7c3aed; }
     .tex-block {
-      margin: 4px 8px; padding: 6px 8px; border: 1px solid #e0e0e0;
-      border-radius: 4px; cursor: pointer; background: #fff;
-      font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+      margin: 7px 10px; padding: 9px 10px; border: 1px solid #e2e8f0;
+      border-radius: 8px; cursor: pointer; background: #fff;
+      font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
       white-space: pre-wrap; word-break: break-word;
-      border-left: 4px solid #888;
-      max-height: 250px; overflow-y: auto;
+      border-left: 4px solid #888; max-height: 250px; overflow-y: auto;
     }
-    .tex-block:hover { background: #f4f4ff; }
-    .tex-block.selected { background: #dfd; border-color: #080; }
-    .tex-block.linked   { background: #ffe; }
-    .tex-block.tikz   { border-left-color: #6a6; }
-    .tex-block.math   { border-left-color: #66a; }
-    .tex-block.text   { border-left-color: #888; }
-    .tex-block.list   { border-left-color: #a86; }
+    .tex-block.tikz.rendered { max-height: min(70vh, 760px); }
+    .tex-block:hover { background: #f8faff; }
+    .tex-block.selected { background: #dcfce7; border-color: #16a34a; }
+    .tex-block.linked { background: #fef9c3; }
+    .tex-block.tikz { border-left-color: #6a6; }
+    .tex-block.math { border-left-color: #66a; }
+    .tex-block.text { border-left-color: #888; }
+    .tex-block.list { border-left-color: #a86; }
     .tex-block.figure { border-left-color: #a68; }
-    .tex-block.table  { border-left-color: #8a8; }
-    .tex-block .kind  { font-size: 10px; color: #666; margin-right: 6px;
-                        background: #eee; padding: 1px 5px; border-radius: 3px;
-                        text-transform: uppercase; }
-
+    .tex-block.table { border-left-color: #8a8; }
+    .tex-block .kind {
+      margin-right: 6px; padding: 2px 6px; color: #475569; background: #f1f5f9;
+      border-radius: 4px; font-size: 10px; text-transform: uppercase;
+    }
     #links-pane {
-      max-height: 33vh; overflow-y: auto; border-top: 2px solid #333;
-      background: #fff;
+      flex: 0 0 auto; max-height: 38vh; overflow-y: auto; overflow-x: visible;
+      background: #fff; border-top: 1px solid #cbd5e1; box-shadow: 0 -4px 16px #0f172a0b;
     }
+    #links-pane > summary { cursor: pointer; list-style: none; }
+    #links-pane > summary::-webkit-details-marker { display: none; }
+    #links-pane > summary::before { content: "＋"; display: inline-block; width: 20px; color: #64748b; }
+    #links-pane[open] > summary::before { content: "−"; }
+    #link-rows { overflow: visible; }
     .link-row {
-      display: flex; align-items: center; gap: 10px; padding: 6px 10px;
-      border-bottom: 1px solid #eee;
+      position: relative; display: flex; align-items: center; gap: 10px;
+      padding: 7px 12px; border-bottom: 1px solid #f1f5f9;
     }
-    .link-row .band-preview svg { background: white; border: 1px solid #ddd;
-                                  border-radius: 3px; }
+    .link-row:hover { background: #f8fafc; }
+    .link-row .band-preview svg { background: white; border: 1px solid #ddd; border-radius: 3px; }
     .link-row .tex-preview {
-      flex: 1; font-family: ui-monospace, Menlo, monospace; font-size: 11px;
-      color: #333; background: #f7f7f7; padding: 4px 6px; border-radius: 4px;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      flex: 1; min-width: 0; overflow: hidden; color: #334155;
+      background: #f8fafc; padding: 5px 8px; border-radius: 5px;
+      font: 11px ui-monospace, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap;
     }
-    .link-row .link-id { font-family: monospace; font-size: 11px; color: #777; }
-    .link-row button { padding: 2px 8px; font-size: 11px; cursor: pointer; }
-
-    #status { color: #aaa; font-size: 12px; }
-
+    .link-row .link-id { color: #64748b; font: 11px ui-monospace, monospace; }
+    .link-row button { padding: 3px 8px; font-size: 11px; }
+    .link-row[data-reasoning]:hover::after {
+      content: "GPT reasoning: " attr(data-reasoning);
+      position: fixed; z-index: 1000; left: 50%; bottom: 18px;
+      width: max-content; max-width: min(560px, calc(100vw - 32px));
+      padding: 12px 15px; color: #f8fafc; background: #172033;
+      border: 1px solid #475569; border-radius: 10px;
+      box-shadow: 0 12px 35px #0f172a55; transform: translateX(-50%);
+      white-space: normal; overflow-wrap: anywhere; line-height: 1.55;
+      font-size: 12px; font-weight: 400; pointer-events: none;
+    }
     #draw-layer {
       position: absolute; left: 0; top: 0; pointer-events: none;
       z-index: 10;
@@ -122,9 +304,8 @@
       pointer-events: none;
     }
     .delete-btn {
-      margin-left: auto; background: none; border: none;
-      color: #a00; cursor: pointer; font-weight: bold; font-size: 14px;
-      padding: 0 6px;
+      margin-left: auto; padding: 0 6px; color: #b91c1c; background: none;
+      border: none; cursor: pointer; font-weight: bold; font-size: 16px;
     }
     .delete-btn:hover { color: #f00; }
     .render-btn {
@@ -133,77 +314,160 @@
       float: right;
     }
     .render-btn:hover { background: #dde; }
-    .render-result img { max-width: 100%; border: 1px solid #ddd; border-radius: 4px; margin-top: 8px; background: white; }
+    .render-result img {
+      display: block; width: auto; height: auto; max-width: 100%;
+      border: 1px solid #ddd; border-radius: 4px; margin-top: 8px; background: white;
+    }
     .render-result .error { color: #c00; font-size: 11px; font-family: monospace; white-space: pre-wrap; }
+    .custom-box { padding: 12px !important; background: #f0f9ff !important; border-bottom: 1px solid #dbeafe !important; }
+    .custom-box select, .custom-box textarea { max-width: 100%; }
     .text-overlay {
       position: absolute; border: 1px dashed #06f;
       background: rgba(0, 100, 255, 0.1); cursor: pointer;
     }
     .text-overlay:hover { background: rgba(0, 100, 255, 0.2); }
     .text-overlay.selected { background: rgba(0, 100, 255, 0.4); border-color: #06f; border-style: solid; }
+
+    @media (max-width: 900px) {
+      :root { --sidebar-width: 220px; }
+      #right-pane {
+        flex-basis: min(42%, 680px); min-width: min(max(260px, 42%), 680px);
+      }
+      #pdf-pane { padding: 14px; }
+    }
+    @media (max-width: 680px) {
+      :root { --sidebar-width: 220px; --sidebar-collapsed-width: 58px; }
+      main { flex-direction: column; }
+      #pdf-pane { flex: 1 1 52%; }
+      #right-pane {
+        flex: 1 1 48%; width: 100%; max-width: none; min-width: 0;
+        flex-direction: row; border-left: 0; border-top: 1px solid var(--line);
+      }
+      #pane-resizer, .pane-size-controls { display: none; }
+      #bands-pane, #tex-pane { flex: 1 1 50%; min-width: 0; min-height: 0; }
+      #bands-pane { border-right: 1px solid var(--line); border-bottom: 0; }
+      #links-pane { max-height: 32vh; }
+    }
   </style>
 </head>
 <body>
 
-<header>
-  <strong>Ink to TikZ labeler</strong>
-  <label>course <select id="course-select"></select></label>
-  <button id="reload-btn">Re-segment</button>
-  <label>mode
-    <select id="mode-select">
-      <option value="gap">gap</option>
-      <option value="fixed">fixed N</option>
-    </select>
-  </label>
-  <label>N <input id="target-n" type="number" value="15" min="2" style="width:55px"></label>
-  <label>gap ×<input id="gap-factor" type="number" value="1.2" step="0.1"
-                     min="0.3" style="width:55px"></label>
-  <label>t-gap <input id="time-gap" type="number" value="1.5" step="0.5"
-                      min="0.1" style="width:55px"></label>
-  <button id="link-btn" class="primary" disabled>Link selected</button>
-  <button id="link-custom-btn" class="primary" disabled>Link custom target</button>
-  <button id="link-text-btn" class="primary" disabled>Link text</button>
-  <button id="auto-label-btn" class="primary" style="background:#6a0dad; border-color:#6a0dad;">AI Auto-Label</button>
-  <button id="save-btn" class="primary">Save labels</button>
-  <button id="clear-sel-btn">Clear selection</button>
-  <span id="status"></span>
-  <button id="toggle-draw-btn">Draw Box: OFF</button>
-  <button id="clear-bands-btn" class="danger">Clear bands</button>
-</header>
-
-<main>
-  <div id="pdf-pane">
-    <div id="pdf-wrap">
-      <img id="pdf-img">
-      <div id="overlay-layer"></div>
-    </div>
+<aside id="toolbar-sidebar">
+  <div class="sidebar-heading">
+    <strong class="brand">Ink to TikZ</strong>
+    <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="Collapse sidebar" title="Collapse sidebar">‹</button>
   </div>
 
-  <div id="bands-pane">
-    <div class="pane-title">Stroke bands</div>
-    <div id="band-rows"></div>
-  </div>
+  <section class="sidebar-group">
+    <h2 class="sidebar-label">Workspace</h2>
+    <label class="course-label">Course
+      <select id="course-select" aria-label="Select course"></select>
+    </label>
+  </section>
 
-  <div id="tex-pane">
-    <div class="pane-title">TeX blocks</div>
-    <div class="custom-box" style="padding: 10px; background: #e8f4ff; border-bottom: 2px solid #bce; display: flex; flex-direction: column; gap: 8px;">
-      <div style="display: flex; gap: 8px; align-items: center;">
-        <label style="font-weight: bold; font-size: 12px;">Target type:</label>
-        <select id="custom-type" style="padding: 4px; font-size: 12px; border: 1px solid #aac; border-radius: 4px;">
-          <option value="TEXT">TEXT (OCR Placeholder)</option>
-          <option value="MATH">MATH (pix2tex Placeholder)</option>
-          <option value="STRUCTURE">STRUCTURE (Raw TikZ)</option>
-        </select>
+  <section class="sidebar-group">
+    <h2 class="sidebar-label">Actions</h2>
+    <button id="auto-label-btn" class="tool-button primary" title="AI Auto-Label" aria-label="AI Auto-Label">
+      <span class="tool-label">AI Auto-Label</span>
+    </button>
+    <button id="toggle-draw-btn" class="tool-button" title="Toggle Draw Box" aria-label="Toggle Draw Box">
+      <span class="tool-label">Draw Box: OFF</span>
+    </button>
+    <button id="save-btn" class="tool-button" title="Save Labels" aria-label="Save Labels">
+      <span class="tool-label">Save Labels</span>
+    </button>
+  </section>
+
+  <div class="sidebar-spacer"></div>
+
+  <section class="sidebar-group">
+    <h2 class="sidebar-label">Matching</h2>
+    <button id="gpt-match-btn" class="tool-button success" title="Run GPT-4o Match" aria-label="Run GPT-4o Match">
+      <span class="tool-label">Run GPT-4o Match</span>
+    </button>
+    <details class="utility-details">
+      <summary>More tools</summary>
+      <div class="settings-actions">
+        <button id="link-btn" class="secondary-button" disabled>Link selected</button>
+        <button id="link-custom-btn" class="secondary-button" disabled>Link custom target</button>
+        <button id="link-text-btn" class="secondary-button" disabled>Link text</button>
+        <button id="clear-sel-btn" class="secondary-button">Clear selection</button>
+        <button id="clear-bands-btn" class="secondary-button danger">Clear bands</button>
+        <button id="merge-bands-btn" class="secondary-button">Merge selected regions</button>
+        <button id="split-band-btn" class="secondary-button">Split selected region</button>
+        <label class="secondary-button" style="display:flex;align-items:center;gap:8px;">
+          <input id="show-detector-boxes" type="checkbox" style="width:auto;margin:0;">
+          Show raw detector boxes
+        </label>
       </div>
-      <textarea id="custom-target" placeholder="e.g., <TEXT_1> or \draw[->] (n1) -- (n2);" style="width: 100%; height: 60px; font-family: monospace; font-size: 12px; padding: 6px; border: 1px solid #aac; border-radius: 4px; resize: vertical;"></textarea>
-    </div>
-    <div id="tex-blocks"></div>
-  </div>
-</main>
+    </details>
+    <span id="status" role="status" aria-live="polite"></span>
+  </section>
+</aside>
 
-<div id="links-pane">
-  <div class="pane-title">Linked pairs</div>
-  <div id="link-rows"></div>
+<div id="app-shell">
+  <div id="loading-overlay" role="status" aria-live="polite">
+    <div class="loading-content">
+      <span class="loading-spinner" aria-hidden="true"></span>
+      <span id="loading-message">Loading course…</span>
+    </div>
+  </div>
+  <main>
+    <section id="pdf-pane" aria-label="PDF viewer">
+      <div id="pdf-controls" aria-label="PDF zoom controls">
+        <button id="zoom-out-btn" type="button" aria-label="Zoom out" title="Zoom out">−</button>
+        <span id="zoom-level">100%</span>
+        <button id="zoom-in-btn" type="button" aria-label="Zoom in" title="Zoom in">+</button>
+        <button id="zoom-reset-btn" type="button" aria-label="Reset zoom" title="Reset zoom">↺</button>
+      </div>
+      <div id="pdf-stage">
+        <div id="pdf-wrap">
+          <img id="pdf-img">
+          <div id="overlay-layer"></div>
+        </div>
+      </div>
+    </section>
+
+    <div id="pane-resizer" role="separator" aria-label="Resize PDF and annotation panes"
+         aria-controls="right-pane" aria-orientation="vertical" aria-valuenow="38"
+         tabindex="0" title="Drag to resize the bands and TeX panel"></div>
+
+    <section id="right-pane" aria-label="Bands and TeX">
+      <div id="bands-pane">
+        <div class="pane-title">
+          <span>Stroke bands</span>
+          <div class="pane-size-controls">
+            <button id="right-pane-toggle-size" type="button" aria-label="Maximize annotation panel"
+                    aria-pressed="false" title="Maximize panel">⤢</button>
+            <button id="right-pane-reset-size" type="button" aria-label="Restore default panel width"
+                    title="Restore default width">↺</button>
+          </div>
+        </div>
+        <div id="band-rows"></div>
+      </div>
+
+      <div id="tex-pane">
+        <div class="pane-title">TeX blocks</div>
+        <div class="custom-box" style="display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; gap:8px; align-items:center;">
+            <label style="font-weight:bold; font-size:12px;">Target type:</label>
+            <select id="custom-type" style="padding:4px; font-size:12px; border:1px solid #aac; border-radius:4px;">
+              <option value="TEXT">TEXT (OCR Placeholder)</option>
+              <option value="MATH">MATH (pix2tex Placeholder)</option>
+              <option value="STRUCTURE">STRUCTURE (Raw TikZ)</option>
+            </select>
+          </div>
+          <textarea id="custom-target" placeholder="e.g., <TEXT_1> or \draw[->] (n1) -- (n2);" style="width:100%; height:60px; font-family:monospace; font-size:12px; padding:6px; border:1px solid #aac; border-radius:4px; resize:vertical;"></textarea>
+        </div>
+        <div id="tex-blocks"></div>
+      </div>
+    </section>
+  </main>
+
+  <details id="links-pane">
+    <summary class="pane-title">Linked pairs</summary>
+    <div id="link-rows"></div>
+  </details>
 </div>
 
 <script>
@@ -221,14 +485,34 @@ const state = {
   saved: true,
   allStrokes: [],
   isDrawingMode: false,
+  splitTargetBandId: null,
   pdfTexts: [],
   selectedTexts: new Set(),
+  zoomLevel: 1,
+  detectorDetections: [],
+  proposalDiagnostics: null,
 };
+
+let courseLoadVersion = 0;
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
+}
+
+const REGION_KIND_COLORS = {
+  text: '#c0392b',
+  equation: '#2563eb',
+  diagram: '#059669',
+  table: '#d97706',
+  annotation: '#7c3aed',
+  other: '#64748b',
+};
+
+function regionKindColor(regionKind) {
+  return REGION_KIND_COLORS[String(regionKind || 'other').toLowerCase()]
+    || REGION_KIND_COLORS.other;
 }
 
 function renderPolylines(polylines, width = 74, height = 26, color = "black") {
@@ -262,6 +546,7 @@ let startX = 0, startY = 0;
 function setupDrawing() {
   const img = document.getElementById('pdf-img');
   const wrap = document.getElementById('pdf-wrap');
+  if (document.getElementById('draw-layer')) return;
   
   const drawLayer = document.createElement('div');
   drawLayer.id = 'draw-layer';
@@ -270,19 +555,36 @@ function setupDrawing() {
   drawLayer.appendChild(dragBox);
   wrap.appendChild(drawLayer);
 
-  document.getElementById('toggle-draw-btn').onclick = (e) => {
+  document.getElementById('toggle-draw-btn').onclick = () => {
     state.isDrawingMode = !state.isDrawingMode;
-    e.target.textContent = `Draw Box: ${state.isDrawingMode ? 'ON' : 'OFF'}`;
-    e.target.style.background = state.isDrawingMode ? '#2a6' : '#2a2a2a';
+    if (!state.isDrawingMode) state.splitTargetBandId = null;
     drawLayer.classList.toggle('active', state.isDrawingMode);
     drawLayer.style.width = img.clientWidth + 'px';
     drawLayer.style.height = img.clientHeight + 'px';
+    updateToolbar();
   };
 
   window.addEventListener('resize', () => {
     drawLayer.style.width = img.clientWidth + 'px';
     drawLayer.style.height = img.clientHeight + 'px';
   });
+
+  document.getElementById('sidebar-toggle').onclick = (e) => {
+    const collapsed = document.body.classList.toggle('sidebar-collapsed');
+    e.currentTarget.textContent = collapsed ? '›' : '‹';
+    e.currentTarget.title = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+    e.currentTarget.setAttribute('aria-label', e.currentTarget.title);
+    requestAnimationFrame(renderPDF);
+  };
+
+  const setZoom = (level) => {
+    state.zoomLevel = Math.min(4, Math.max(0.25, level));
+    renderPDF();
+    updateToolbar();
+  };
+  document.getElementById('zoom-in-btn').onclick = () => setZoom(state.zoomLevel + 0.25);
+  document.getElementById('zoom-out-btn').onclick = () => setZoom(state.zoomLevel - 0.25);
+  document.getElementById('zoom-reset-btn').onclick = () => setZoom(1);
 
   drawLayer.onmousedown = (e) => {
     if (!state.isDrawingMode) return;
@@ -348,8 +650,102 @@ function setupDrawing() {
     const inkX1 = ((pdfX1 - px0) / sx) + ix0;
     const inkY1 = ((pdfY1 - py0) / sy) + iy0;
 
+    if (state.splitTargetBandId) {
+      splitBandByBox(state.splitTargetBandId, inkX0, inkY0, inkX1, inkY1);
+      return;
+    }
     createManualBand(inkX0, inkY0, inkX1, inkY1);
   };
+}
+
+function setupRightPaneResize() {
+  const main = document.querySelector('#app-shell main');
+  const panel = document.getElementById('right-pane');
+  const handle = document.getElementById('pane-resizer');
+  const maximizeButton = document.getElementById('right-pane-toggle-size');
+  const resetButton = document.getElementById('right-pane-reset-size');
+  const mobileQuery = window.matchMedia('(max-width: 680px)');
+  let dragStartX = 0;
+  let dragStartWidth = 0;
+  let dragging = false;
+
+  const getMinWidth = () => parseFloat(getComputedStyle(panel).minWidth) || 0;
+  const getMaxWidth = () => Math.max(getMinWidth(), main.clientWidth * 0.78);
+
+  const updateControls = (width) => {
+    const minWidth = getMinWidth();
+    const maxWidth = getMaxWidth();
+    const maximized = width >= maxWidth - 1;
+    handle.setAttribute('aria-valuemin', Math.round(minWidth));
+    handle.setAttribute('aria-valuemax', Math.round(maxWidth));
+    handle.setAttribute('aria-valuenow', Math.round(width));
+    maximizeButton.setAttribute('aria-pressed', String(maximized));
+    maximizeButton.setAttribute('aria-label', maximized ? 'Restore panel width' : 'Maximize annotation panel');
+    maximizeButton.title = maximized ? 'Restore panel width' : 'Maximize panel';
+  };
+
+  const setWidth = (width) => {
+    const bounded = Math.min(getMaxWidth(), Math.max(getMinWidth(), width));
+    panel.style.flexBasis = `${bounded}px`;
+    updateControls(bounded);
+  };
+
+  const resetWidth = () => {
+    panel.style.removeProperty('flex-basis');
+    updateControls(panel.getBoundingClientRect().width);
+  };
+
+  handle.addEventListener('pointerdown', (event) => {
+    if (mobileQuery.matches) return;
+    event.preventDefault();
+    dragging = true;
+    dragStartX = event.clientX;
+    dragStartWidth = panel.getBoundingClientRect().width;
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add('resizing-panes');
+  });
+
+  handle.addEventListener('pointermove', (event) => {
+    if (!dragging) return;
+    setWidth(dragStartWidth + dragStartX - event.clientX);
+  });
+
+  const stopDragging = () => {
+    dragging = false;
+    document.body.classList.remove('resizing-panes');
+  };
+  handle.addEventListener('pointerup', stopDragging);
+  handle.addEventListener('pointercancel', stopDragging);
+  handle.addEventListener('lostpointercapture', stopDragging);
+
+  handle.addEventListener('keydown', (event) => {
+    if (mobileQuery.matches) return;
+    const currentWidth = panel.getBoundingClientRect().width;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setWidth(currentWidth + 24);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      setWidth(currentWidth - 24);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      resetWidth();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setWidth(getMaxWidth());
+    }
+  });
+
+  maximizeButton.onclick = () => {
+    if (maximizeButton.getAttribute('aria-pressed') === 'true') resetWidth();
+    else setWidth(getMaxWidth());
+  };
+  resetButton.onclick = resetWidth;
+  window.addEventListener('resize', () => {
+    if (mobileQuery.matches) resetWidth();
+    else updateControls(panel.getBoundingClientRect().width);
+  });
+  updateControls(panel.getBoundingClientRect().width);
 }
 
 function createManualBand(ix0, iy0, ix1, iy1) {
@@ -386,6 +782,8 @@ function createManualBand(ix0, iy0, ix1, iy1) {
 
   const newBand = {
     id: 'manual_' + Date.now(),
+    source: 'manual',
+    region_kind: 'other',
     stroke_ids: selectedStrokes,
     bbox: [ix0, iy0, ix1, iy1],
     polylines: polylines
@@ -393,6 +791,117 @@ function createManualBand(ix0, iy0, ix1, iy1) {
 
   state.bands.push(newBand);
   state.saved = false;
+  render();
+}
+
+function makeBandFromStrokeIds(id, strokeIds, attributes = {}) {
+  const strokes = strokeIds
+    .map(strokeId => state.allStrokes.find(stroke => stroke.id === strokeId))
+    .filter(Boolean);
+  if (!strokes.length) return null;
+  const boxes = strokes.map(stroke => stroke.bbox);
+  return {
+    id,
+    source: 'manual',
+    region_kind: 'other',
+    stroke_ids: strokeIds,
+    bbox: [
+      Math.min(...boxes.map(box => box[0])),
+      Math.min(...boxes.map(box => box[1])),
+      Math.max(...boxes.map(box => box[2])),
+      Math.max(...boxes.map(box => box[3]))
+    ],
+    polylines: strokes.flatMap(stroke => stroke.polylines || []),
+    ignored: false,
+    ...attributes
+  };
+}
+
+function splitBandByBox(bandId, x0, y0, x1, y1) {
+  const band = state.bands.find(candidate => candidate.id === bandId);
+  if (!band) return;
+  const inside = [], outside = [];
+  for (const strokeId of band.stroke_ids || []) {
+    const stroke = state.allStrokes.find(candidate => candidate.id === strokeId);
+    if (!stroke) continue;
+    const [sx0, sy0, sx1, sy1] = stroke.bbox;
+    const cx = (sx0 + sx1) / 2, cy = (sy0 + sy1) / 2;
+    (x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1 ? inside : outside).push(strokeId);
+  }
+  if (!inside.length || !outside.length) {
+    alert('The split box must contain some, but not all, strokes in the selected region.');
+    return;
+  }
+
+  const stamp = Date.now();
+  const inherited = {
+    region_kind: band.region_kind || 'other',
+    ignored: Boolean(band.ignored),
+    parent_id: band.id,
+    target_latex: band.target_latex,
+    text: band.text,
+    type: band.type
+  };
+  const children = [
+    makeBandFromStrokeIds(`manual_${stamp}_a`, inside, inherited),
+    makeBandFromStrokeIds(`manual_${stamp}_b`, outside, inherited)
+  ].filter(Boolean);
+  const childIds = children.map(child => child.id);
+  state.bands = state.bands.filter(candidate => candidate.id !== bandId).concat(children);
+  state.links = state.links.map(link => {
+    const bandIds = link.band_ids || [];
+    return bandIds.includes(bandId)
+      ? { ...link, band_ids: [...new Set(bandIds.flatMap(id => id === bandId ? childIds : [id]))] }
+      : link;
+  });
+  state.selectedBands.clear();
+  state.splitTargetBandId = null;
+  state.isDrawingMode = false;
+  document.getElementById('draw-layer').classList.remove('active');
+  state.saved = false;
+  render();
+}
+
+function mergeSelectedBands() {
+  const selected = state.bands.filter(band => state.selectedBands.has(band.id));
+  if (selected.length < 2) {
+    alert('Select at least two regions to merge.');
+    return;
+  }
+  const strokeIds = [...new Set(selected.flatMap(band => band.stroke_ids || []))];
+  const kinds = new Set(selected.map(band => band.region_kind || 'other'));
+  const merged = makeBandFromStrokeIds(`manual_merge_${Date.now()}`, strokeIds, {
+    source: 'manual-merge',
+    region_kind: kinds.size === 1 ? (selected[0].region_kind || 'other') : 'other',
+    ignored: selected.every(band => band.ignored),
+    merged_from: selected.map(band => band.id)
+  });
+  if (!merged) {
+    alert('The selected regions contain no available strokes.');
+    return;
+  }
+  const mergedIds = new Set(selected.map(band => band.id));
+  state.bands = state.bands.filter(band => !mergedIds.has(band.id)).concat(merged);
+  state.links = state.links.map(link => {
+    const bandIds = link.band_ids || [];
+    const replacement = bandIds.filter(id => !mergedIds.has(id));
+    if (bandIds.some(id => mergedIds.has(id))) replacement.push(merged.id);
+    return { ...link, band_ids: [...new Set(replacement)] };
+  });
+  state.selectedBands.clear();
+  state.selectedBands.add(merged.id);
+  state.saved = false;
+  render();
+}
+
+function startBandSplit() {
+  if (state.selectedBands.size !== 1) {
+    alert('Select exactly one region before splitting it.');
+    return;
+  }
+  state.splitTargetBandId = [...state.selectedBands][0];
+  state.isDrawingMode = true;
+  document.getElementById('draw-layer').classList.add('active');
   render();
 }
 
@@ -429,74 +938,99 @@ async function fetchCourses() {
 }
 
 async function loadCourse(key) {
+  const loadVersion = ++courseLoadVersion;
   state.key = key;
-  const img = document.getElementById('pdf-img');
-  img.src = `/api/courses/${encodeURIComponent(key)}/page.png`;
-  await new Promise(res => { img.onload = res; });
-
-  const r_labels = await fetch(`/api/courses/${encodeURIComponent(key)}/labels`);
-  const existing = await r_labels.json();
-
-  const payload = { mode: 'gap', target_n: 15, gap_factor: 1.2, time_gap: 1.5 };
-  const r_seg = await fetch(`/api/courses/${encodeURIComponent(key)}/segments`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const seg_data = await r_seg.json();
-
-  state.allStrokes = seg_data.all_strokes || [];
-  state.pageSize   = seg_data.page_size;
-  state.inkBbox    = seg_data.ink_bbox;
-  state.pdfInkBbox = seg_data.pdf_ink_bbox;
-  
-  state.pdfTexts   = seg_data.pdf_texts || [];
-
-  if (existing && existing.bands && existing.tex_blocks) {
-    state.bands      = existing.bands;
-    state.texBlocks  = existing.tex_blocks;
-    state.links      = existing.links || [];
-  } else {
-    state.bands      = seg_data.bands;
-    state.texBlocks  = seg_data.tex_blocks;
-    state.links      = [];
-  }
-  
+  const appShell = document.getElementById('app-shell');
+  const loadingOverlay = document.getElementById('loading-overlay');
+  const loadingMessage = document.getElementById('loading-message');
+  appShell.classList.add('is-loading');
+  appShell.setAttribute('aria-busy', 'true');
+  loadingOverlay.classList.remove('load-error');
+  loadingMessage.textContent = `Loading ${key}…`;
+  state.pageSize = [0, 0];
+  state.inkBbox = null;
+  state.pdfInkBbox = null;
+  state.bands = [];
+  state.texBlocks = [];
+  state.links = [];
+  state.allStrokes = [];
+  state.detectorDetections = [];
+  state.proposalDiagnostics = null;
+  state.splitTargetBandId = null;
+  state.isDrawingMode = false;
+  document.getElementById('draw-layer')?.classList.remove('active');
+  state.pdfTexts = [];
   state.selectedBands.clear();
   state.selectedBlocks.clear();
   state.selectedTexts.clear();
-  state.saved = true;
   render();
-}
 
-async function reSegment() {
-  if (!state.saved && !confirm('Re-segmenting will discard unsaved links, continue?')) {
-    return;
+  try {
+    const img = document.getElementById('pdf-img');
+    const imageUrl = `/api/courses/${encodeURIComponent(key)}/page.png`;
+    const sameImage = img.getAttribute('src') === imageUrl;
+    const imageReady = sameImage && img.complete && img.naturalWidth > 0;
+    const imageLoaded = imageReady
+      ? Promise.resolve()
+      : new Promise((resolve, reject) => {
+          img.addEventListener('load', resolve, { once: true });
+          img.addEventListener('error', () => reject(new Error('Could not load the course PDF.')), { once: true });
+        });
+    if (!sameImage || (img.complete && !img.naturalWidth)) img.src = imageUrl;
+    await imageLoaded;
+    if (loadVersion !== courseLoadVersion) return;
+
+    const r_labels = await fetch(`/api/courses/${encodeURIComponent(key)}/labels`);
+    if (!r_labels.ok) throw new Error(`Could not load labels (${r_labels.status}).`);
+    const existing = await r_labels.json();
+    if (loadVersion !== courseLoadVersion) return;
+
+    const payload = { mode: 'gap', target_n: 15, gap_factor: 1.2, time_gap: 1.5 };
+    const r_seg = await fetch(`/api/courses/${encodeURIComponent(key)}/segments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!r_seg.ok) throw new Error(`Could not load course segments (${r_seg.status}).`);
+    const seg_data = await r_seg.json();
+    if (loadVersion !== courseLoadVersion) return;
+
+    state.allStrokes = seg_data.all_strokes || [];
+    state.pageSize   = seg_data.page_size;
+    state.inkBbox    = seg_data.ink_bbox;
+    state.pdfInkBbox = seg_data.pdf_ink_bbox;
+    state.pdfTexts   = seg_data.pdf_texts || [];
+
+    if (existing && Array.isArray(existing.bands)) {
+      state.bands      = existing.bands;
+      state.texBlocks  = Array.isArray(existing.tex_blocks) && existing.tex_blocks.length
+        ? existing.tex_blocks
+        : seg_data.tex_blocks;
+      state.links      = existing.links || [];
+      state.detectorDetections = existing.detector_detections || [];
+      state.proposalDiagnostics = existing.proposal_diagnostics || null;
+    } else {
+      state.bands      = [];
+      state.texBlocks  = seg_data.tex_blocks;
+      state.links      = [];
+      state.detectorDetections = [];
+      state.proposalDiagnostics = null;
+    }
+
+    state.selectedBands.clear();
+    state.selectedBlocks.clear();
+    state.selectedTexts.clear();
+    state.saved = true;
+    render();
+    appShell.classList.remove('is-loading');
+    appShell.setAttribute('aria-busy', 'false');
+  } catch (error) {
+    if (loadVersion !== courseLoadVersion) return;
+    loadingOverlay.classList.add('load-error');
+    loadingMessage.textContent = `Unable to load ${key}: ${error.message}`;
+    appShell.setAttribute('aria-busy', 'false');
+    console.error('Course loading failed:', error);
   }
-  const payload = {
-    mode:        document.getElementById('mode-select').value,
-    target_n:    parseInt(document.getElementById('target-n').value) || 15,
-    gap_factor:  parseFloat(document.getElementById('gap-factor').value) || 1.2,
-    time_gap:    parseFloat(document.getElementById('time-gap').value) || 1.5,
-  };
-  const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/segments`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await r.json();
-  state.bands     = data.bands;
-  state.texBlocks = data.tex_blocks;
-  state.pageSize  = data.page_size;
-  state.inkBbox   = data.ink_bbox;
-  state.pdfInkBbox = data.pdf_ink_bbox;
-  state.links     = [];
-  state.selectedBands.clear();
-  state.selectedBlocks.clear();
-  state.saved = true;
-  state.allStrokes = data.all_strokes || [];
-  state.pdfTexts = data.pdf_texts || [];
-  render();
 }
 
 async function saveLabels() {
@@ -508,6 +1042,8 @@ async function saveLabels() {
     bands:      state.bands,
     tex_blocks: state.texBlocks,
     links:      state.links,
+    detector_detections: state.detectorDetections,
+    proposal_diagnostics: state.proposalDiagnostics,
   };
   const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/labels`, {
     method: 'POST',
@@ -628,13 +1164,23 @@ function createTextLink() {
 function renderPDF() {
   const img   = document.getElementById('pdf-img');
   const layer = document.getElementById('overlay-layer');
+  const pdfPane = document.getElementById('pdf-pane');
   layer.innerHTML = '';
+  if (!img.naturalWidth) return;
+  const baseWidth = Math.min(img.naturalWidth, Math.max(120, pdfPane.clientWidth - 44));
+  img.style.maxWidth = 'none';
+  img.style.width = `${baseWidth * state.zoomLevel}px`;
   const dispW = img.clientWidth, dispH = img.clientHeight;
   Object.assign(layer.style, {
     position: 'absolute', left: '0', top: '0',
     width: dispW + 'px', height: dispH + 'px',
     pointerEvents: 'none',
   });
+  const drawLayer = document.getElementById('draw-layer');
+  if (drawLayer) {
+    drawLayer.style.width = dispW + 'px';
+    drawLayer.style.height = dispH + 'px';
+  }
 
   const [pw, ph] = state.pageSize;
   const [ix0, iy0, ix1, iy1] = state.inkBbox || [0, 0, pw, ph];
@@ -653,6 +1199,10 @@ function renderPDF() {
 
     const d = document.createElement('div');
     d.className = 'band-overlay';
+    const color = regionKindColor(b.region_kind);
+    d.style.setProperty('--region-kind-color', color);
+    d.style.setProperty('--region-kind-fill', `${color}14`);
+    d.style.setProperty('--region-kind-fill-hover', `${color}26`);
     d.style.left   = (dx0 * fx) + 'px';
     d.style.top    = (dy0 * fy) + 'px';
     d.style.width  = Math.max(6, (dx1 - dx0) * fx) + 'px';
@@ -666,7 +1216,28 @@ function renderPDF() {
     layer.appendChild(d);
   }
 
+  if (document.getElementById('show-detector-boxes').checked) {
+    for (const detection of state.detectorDetections) {
+      if (!detection.bbox_pdf) continue;
+      const [x0, y0, x1, y1] = detection.bbox_pdf;
+      const overlay = document.createElement('div');
+      overlay.className = `detector-overlay ${detection.source === 'kraken' ? 'kraken' : ''}`;
+      overlay.style.left = `${x0 * fx}px`;
+      overlay.style.top = `${y0 * fy}px`;
+      overlay.style.width = `${Math.max(3, (x1 - x0) * fx)}px`;
+      overlay.style.height = `${Math.max(3, (y1 - y0) * fy)}px`;
+      overlay.title = `${detection.source} · ${detection.class_name}` +
+        (detection.confidence == null ? '' : ` · ${detection.confidence.toFixed(2)}`) +
+        (detection.used_for_proposal ? '' : ' · diagnostic only');
+      layer.appendChild(overlay);
+    }
+  }
+
+  const typedBandIds = new Set(
+    state.bands.filter(band => band.source === 'pdf_text').map(band => band.id)
+  );
   for (const t of state.pdfTexts) {
+    if (typedBandIds.has(t.id)) continue;
     const [tx0, ty0, tx1, ty1] = t.bbox;
     const d = document.createElement('div');
     d.className = 'text-overlay';
@@ -696,24 +1267,59 @@ function renderBandsList() {
   for (const b of state.bands) {
     const row = document.createElement('div');
     row.className = 'band-row';
+    if (b.ignored) row.classList.add('ignored');
     if (state.selectedBands.has(b.id)) row.classList.add('selected');
     if (state.links.some(l => l.band_ids && l.band_ids.includes(b.id))) row.classList.add('linked');
     
     const [x0, y0, x1, y1] = b.bbox || [0, 0, 0, 0];
+    const isTyped = b.is_typed || b.source === 'pdf_text';
+    const bandSummary = isTyped
+      ? `typed · ${escapeHtml((b.text || '').slice(0, 40))}`
+      : `${(b.stroke_ids || []).length} strokes`;
     
     row.innerHTML = `
-      ${renderPolylines(b.polylines)}
+      ${renderPolylines(b.polylines || [])}
+      <span class="region-kind-swatch" aria-hidden="true"></span>
       <span class="band-id">${b.id}</span>
-      <span class="band-meta">${b.stroke_ids.length} strokes · ${Math.round(x1 - x0)}×${Math.round(y1 - y0)}</span>
+      <span class="band-meta">
+        ${bandSummary} · ${Math.round(x1 - x0)}×${Math.round(y1 - y0)}
+        ${b.source ? `· ${escapeHtml(b.source)}` : ''}
+        ${b.detector_class ? `· <strong>${escapeHtml(b.detector_class)}</strong>` : ''}
+        ${b.detector_conf ? `(${b.detector_conf.toFixed(2)})` : ''}
+      </span>
+      <select class="region-kind-select" aria-label="Region kind for ${escapeHtml(b.id)}">
+        <option value="text">Text</option><option value="equation">Equation</option>
+        <option value="diagram">Diagram</option><option value="table">Table</option>
+        <option value="annotation">Annotation</option><option value="other">Other</option>
+      </select>
+      <button class="region-action ignore-region-btn ${b.ignored ? 'is-ignored' : ''}"
+              title="${b.ignored ? 'Include in GPT matching' : 'Ignore in GPT matching'}">
+        ${b.ignored ? 'Ignored' : 'Ignore'}
+      </button>
       <button class="delete-btn" title="Delete Band">×</button>
     `;
-    
+    row.querySelector('.region-kind-swatch').style.backgroundColor =
+      regionKindColor(b.region_kind);
+    row.querySelector('.region-kind-select').value = b.region_kind || 'other';
     row.onclick = () => toggleBand(b.id);
+    row.querySelector('.region-kind-select').onclick = event => event.stopPropagation();
+    row.querySelector('.region-kind-select').onchange = (event) => {
+      event.stopPropagation();
+      b.region_kind = event.currentTarget.value;
+      state.saved = false;
+      render();
+    };
+    row.querySelector('.ignore-region-btn').onclick = (event) => {
+      event.stopPropagation();
+      b.ignored = !b.ignored;
+      state.saved = false;
+      render();
+    };
     
     row.querySelector('.delete-btn').onclick = (e) => {
       e.stopPropagation();
       state.bands = state.bands.filter(band => band.id !== b.id);
-      state.links = state.links.filter(link => !link.band_ids.includes(b.id));
+      state.links = state.links.filter(link => !(link.band_ids || []).includes(b.id));
       state.saved = false;
       render();
     };
@@ -724,6 +1330,9 @@ function renderBandsList() {
 
 function renderTexBlocks() {
   const host = document.getElementById('tex-blocks');
+  for (const result of host.querySelectorAll('.render-result[data-object-url]')) {
+    URL.revokeObjectURL(result.dataset.objectUrl);
+  }
   host.innerHTML = '';
   for (const b of state.texBlocks) {
     const d = document.createElement('div');
@@ -750,15 +1359,19 @@ function renderTexBlocks() {
         e.stopPropagation();
         
         const resultDiv = d.querySelector('.render-result');
-        
-        if (resultDiv.innerHTML && !resultDiv.innerHTML.includes('Compiling')) {
-          resultDiv.innerHTML = '';
+        if (resultDiv.dataset.objectUrl) {
+          URL.revokeObjectURL(resultDiv.dataset.objectUrl);
+          delete resultDiv.dataset.objectUrl;
+          resultDiv.replaceChildren();
+          d.classList.remove('rendered');
           btn.textContent = 'Render Image';
           return;
         }
-        
+        if (btn.disabled) return;
+
+        btn.disabled = true;
         btn.textContent = 'Rendering...';
-        resultDiv.innerHTML = '<div style="color:#666; font-style:italic; font-size:11px; margin-top:8px;">Compiling LaTeX...</div>';
+        resultDiv.textContent = 'Compiling LaTeX...';
         
         try {
           const res = await fetch('/api/render_tikz', {
@@ -776,19 +1389,42 @@ function renderTexBlocks() {
             } catch (e) {
               errMsg = text.substring(0, 500);
             }
-            resultDiv.innerHTML = `<div class="error">${escapeHtml(errMsg)}</div>`;
-            btn.textContent = 'Retry Render';
-            return;
+            throw new Error(errMsg);
           }
           
           const blob = await res.blob();
+          if (!blob.size) throw new Error('The renderer returned an empty image.');
           const imgUrl = URL.createObjectURL(blob);
-          resultDiv.innerHTML = `<img src="${imgUrl}" />`;
+          const preview = new Image();
+          preview.alt = 'Rendered TikZ figure';
+          preview.src = imgUrl;
+          try {
+            await preview.decode();
+          } catch (error) {
+            URL.revokeObjectURL(imgUrl);
+            throw new Error('The rendered image could not be decoded.');
+          }
+          if (!preview.naturalWidth || !preview.naturalHeight) {
+            URL.revokeObjectURL(imgUrl);
+            throw new Error('The renderer returned an image with no visible dimensions.');
+          }
+          if (!host.contains(d)) {
+            URL.revokeObjectURL(imgUrl);
+            return;
+          }
+          resultDiv.dataset.objectUrl = imgUrl;
+          resultDiv.replaceChildren(preview);
+          d.classList.add('rendered');
           btn.textContent = 'Hide Image';
           
         } catch (err) {
-          resultDiv.innerHTML = `<div class="error">Network error: ${escapeHtml(err.message)}</div>`;
+          const errorMessage = document.createElement('div');
+          errorMessage.className = 'error';
+          errorMessage.textContent = err.message || String(err);
+          resultDiv.replaceChildren(errorMessage);
           btn.textContent = 'Retry Render';
+        } finally {
+          btn.disabled = false;
         }
       };
     }
@@ -808,6 +1444,11 @@ function renderLinks() {
   for (const link of state.links) {
     const row = document.createElement('div');
     row.className = 'link-row';
+
+    if (link.type === 'GPT' && link.meta && link.meta.reasoning) {
+      row.dataset.reasoning = link.meta.reasoning;
+      row.setAttribute('aria-label', 'GPT reasoning: ' + link.meta.reasoning);
+    }
 
     let leftPreview = "";
     let rightPreview = "";
@@ -860,10 +1501,21 @@ function updateToolbar() {
   btnInk.disabled = !(state.selectedBands.size && state.selectedBlocks.size);
   btnText.disabled = !(state.selectedTexts.size && state.selectedBlocks.size);
   btnCustom.disabled = !(state.selectedBands.size);
+
+  const drawButton = document.getElementById('toggle-draw-btn');
+  drawButton.classList.toggle('active-tool', state.isDrawingMode);
+  drawButton.querySelector('.tool-label').textContent =
+    `Draw Box: ${state.isDrawingMode ? 'ON' : 'OFF'}`;
+  drawButton.setAttribute('aria-pressed', String(state.isDrawingMode));
+  document.getElementById('zoom-level').textContent = `${Math.round(state.zoomLevel * 100)}%`;
   
   document.getElementById('status').textContent =
     `${state.links.length} links · ` +
     `${state.selectedBands.size} bands, ${state.selectedTexts.size} texts, ${state.selectedBlocks.size} blocks selected` +
+    (state.splitTargetBandId ? ' · draw a box to split the selected region' : '') +
+    (state.proposalDiagnostics
+      ? ` · ${state.proposalDiagnostics.kraken_detections} text lines / ${state.proposalDiagnostics.yolo_used} YOLO regions`
+      : '') +
     (state.saved ? '' : ' · UNSAVED');
 }
 
@@ -874,14 +1526,18 @@ async function runAutoLabel() {
   }
 
   const btn = document.getElementById('auto-label-btn');
-  const originalText = btn.textContent;
-  btn.textContent = "Analyzing...";
+  const label = btn.querySelector('.tool-label');
+  const originalText = label.textContent;
+  label.textContent = "Analyzing...";
   btn.disabled = true;
   
   try {
     const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/auto_label`, {
       method: 'POST',
-      headers: {'Content-Type': 'application/json'}
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        strategy: "hybrid"
+      })
     });
     
     if (!r.ok) {
@@ -899,6 +1555,8 @@ async function runAutoLabel() {
     
     state.bands = data.bands || [];
     state.texBlocks = data.tex_blocks || [];
+    state.detectorDetections = data.detector_detections || [];
+    state.proposalDiagnostics = data.proposal_diagnostics || null;
     state.allStrokes = data.all_strokes || [];
     state.pageSize = data.page_size || [0, 0];
     state.inkBbox = data.ink_bbox || null;
@@ -912,25 +1570,77 @@ async function runAutoLabel() {
       type: 'AI'
     }));
 
-    state.saved = true; 
+    state.saved = true;
     render();
     
   } catch (err) {
     alert("Network error: " + err.message);
   } finally {
-    btn.textContent = originalText;
+    label.textContent = originalText;
+    btn.disabled = false;
+  }
+}
+
+async function runGptMatch() {
+  if (!state.key) return;
+
+  const activeBands = state.bands.filter(band => !band.ignored);
+  if (!activeBands.length) {
+    alert("No bands to match. Run Auto-Label or draw some boxes first.");
+    return;
+  }
+
+  const btn = document.getElementById('gpt-match-btn');
+  const label = btn.querySelector('.tool-label');
+  const originalText = label.textContent;
+  label.textContent = "Matching... (This may take 10s)";
+  btn.disabled = true;
+
+  try {
+    const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/gpt_associate`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        bands: activeBands,
+        tex_blocks: state.texBlocks
+      })
+    });
+
+    if (!r.ok) {
+      const err = await r.text();
+      alert("GPT Error:\n" + err.substring(0, 500));
+      return;
+    }
+
+    const data = await r.json();
+
+    if (data.links && data.links.length > 0) {
+      state.links.push(...data.links);
+      state.saved = false;
+      render();
+    } else {
+      alert("GPT-4o could not find any matches.");
+    }
+
+  } catch (err) {
+    alert("Network error: " + err.message);
+  } finally {
+    label.textContent = originalText;
     btn.disabled = false;
   }
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('course-select').onchange = e => loadCourse(e.target.value);
-  document.getElementById('reload-btn').onclick = reSegment;
   document.getElementById('save-btn').onclick   = saveLabels;
   document.getElementById('link-btn').onclick   = createLink;
   document.getElementById('link-custom-btn').onclick = createCustomLink;
+  document.getElementById('gpt-match-btn').onclick = runGptMatch;
   document.getElementById('link-text-btn').onclick = createTextLink;
   document.getElementById('clear-sel-btn').onclick = clearSelection;
+  document.getElementById('merge-bands-btn').onclick = mergeSelectedBands;
+  document.getElementById('split-band-btn').onclick = startBandSplit;
+  document.getElementById('show-detector-boxes').onchange = renderPDF;
   document.getElementById('pdf-img').onload = renderPDF;
   window.addEventListener('resize', renderPDF);
   
@@ -940,6 +1650,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   setupDrawing();
+  setupRightPaneResize();
   await fetchCourses();
 });
 

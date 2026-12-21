@@ -1,3 +1,7 @@
 flask>=3.0
 pymupdf>=1.24
 numpy>=1.26
+Pillow>=10
+openai>=1.0
+doclayout-yolo>=0.0.4
+huggingface-hub>=0.20
