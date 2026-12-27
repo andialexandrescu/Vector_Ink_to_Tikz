@@ -14,6 +14,9 @@
       --surface: #fff;
       --canvas: #f1f5f9;
       --green: #059669;
+      --selection-purple: #6b21a8;
+      --selection-purple-fill: #f3e8ff;
+      --selection-purple-overlay: rgba(107, 33, 168, 0.16);
     }
     * { box-sizing: border-box; }
     html, body { width: 100%; height: 100%; margin: 0; }
@@ -67,6 +70,7 @@
       box-shadow: inset 3px 0 #34d399;
     }
     .sidebar-spacer { flex: 1; min-height: 12px; }
+    .drawing-help { color: #aab8ca; font-size: 10px; line-height: 1.4; }
     .settings-details, .utility-details { border-top: 1px solid #334155; padding-top: 10px; }
     .settings-details summary, .utility-details summary {
       padding: 3px 0; color: #cbd5e1; cursor: pointer; font-weight: 600;
@@ -93,6 +97,8 @@
     body.sidebar-collapsed .tool-label,
     body.sidebar-collapsed .settings-details,
     body.sidebar-collapsed .utility-details,
+    body.sidebar-collapsed .setting-field[for="drawing-mode"],
+    body.sidebar-collapsed .drawing-help,
     body.sidebar-collapsed #status { display: none; }
     body.sidebar-collapsed .sidebar-heading { justify-content: center; }
     body.sidebar-collapsed .sidebar-group { align-items: center; }
@@ -103,7 +109,9 @@
     body.sidebar-collapsed #auto-label-btn::after { content: "AI"; }
     body.sidebar-collapsed #toggle-draw-btn::after { content: "DRAW"; }
     body.sidebar-collapsed #save-btn::after { content: "SAVE"; }
+    body.sidebar-collapsed #undo-btn::after { content: "UNDO"; }
     body.sidebar-collapsed #gpt-match-btn::after { content: "GPT"; }
+    body.sidebar-collapsed #gpt-unmatched-btn::after { content: "REST"; }
     body.sidebar-collapsed .sidebar-spacer { min-height: 0; }
 
     #app-shell {
@@ -167,12 +175,14 @@
       transition: background 0.1s, border-color 0.1s;
     }
     .band-overlay:hover { background: var(--region-kind-fill-hover, #64748b26); }
-    .band-overlay.selected {
-      outline: 2px solid #fff; outline-offset: -4px;
-      box-shadow: 0 0 0 2px #16a34a;
-    }
     .band-overlay.linked {
       border-color: #0a0; border-style: dashed;
+    }
+    .band-overlay.selected {
+      border-color: var(--selection-purple);
+      background: var(--selection-purple-overlay);
+      outline: 2px solid var(--selection-purple); outline-offset: -4px;
+      box-shadow: 0 0 0 2px var(--selection-purple);
     }
 
     #right-pane {
@@ -216,9 +226,21 @@
       display: flex; align-items: center; gap: 8px; padding: 7px 10px;
       border-bottom: 1px solid #f1f5f9; cursor: pointer;
     }
+    .band-row.has-target { flex-wrap: wrap; }
+    .band-row .band-target { flex: 1 0 100%; margin-left: 64px; font-size: 11px; }
+    .band-row .band-target summary { cursor: pointer; color: #475569; }
+    .band-row .band-target pre {
+      max-height: 220px; overflow: auto; padding: 8px; color: #334155;
+      background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px;
+      white-space: pre-wrap; overflow-wrap: anywhere;
+      font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
     .band-row:hover { background: #f1f8ff; }
-    .band-row.selected { background: #dcfce7; }
     .band-row.linked { background: #fef9c3; }
+    .band-row.selected {
+      background: var(--selection-purple-fill);
+      box-shadow: inset 3px 0 var(--selection-purple);
+    }
     .band-row .band-id { min-width: 54px; color: #475569; font: 11px ui-monospace, monospace; }
     .band-row .band-meta { color: #64748b; font-size: 11px; }
     .band-row svg { flex-shrink: 0; background: white; border: 1px solid #e2e8f0; border-radius: 4px; }
@@ -247,14 +269,19 @@
     }
     .tex-block.tikz.rendered { max-height: min(70vh, 760px); }
     .tex-block:hover { background: #f8faff; }
-    .tex-block.selected { background: #dcfce7; border-color: #16a34a; }
     .tex-block.linked { background: #fef9c3; }
+    .tex-block.selected {
+      background: var(--selection-purple-fill);
+      border-color: var(--selection-purple);
+      box-shadow: 0 0 0 1px var(--selection-purple);
+    }
     .tex-block.tikz { border-left-color: #6a6; }
     .tex-block.math { border-left-color: #66a; }
     .tex-block.text { border-left-color: #888; }
     .tex-block.list { border-left-color: #a86; }
     .tex-block.figure { border-left-color: #a68; }
     .tex-block.table { border-left-color: #8a8; }
+    .tex-block.selected { border-left-color: var(--selection-purple); }
     .tex-block .kind {
       margin-right: 6px; padding: 2px 6px; color: #475569; background: #f1f5f9;
       border-radius: 4px; font-size: 10px; text-transform: uppercase;
@@ -269,27 +296,101 @@
     #links-pane[open] > summary::before { content: "−"; }
     #link-rows { overflow: visible; }
     .link-row {
-      position: relative; display: flex; align-items: center; gap: 10px;
-      padding: 7px 12px; border-bottom: 1px solid #f1f5f9;
+      display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
+      padding: 9px 12px; border-bottom: 1px solid #e8edf4;
     }
-    .link-row:hover { background: #f8fafc; }
+    .link-row:hover, .link-row.is-selected { background: #f8fafc; }
+    .link-row.is-rejected { background: #fff7f7; }
+    .link-toolbar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 9px 12px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;
+    }
+    .link-toolbar input, .link-toolbar select {
+      min-height: 32px; padding: 5px 8px; color: #334155;
+      background: #fff; border: 1px solid #cbd5e1; border-radius: 6px;
+    }
+    .link-toolbar input { flex: 1 1 220px; min-width: 140px; }
+    .link-toolbar select { flex: 0 1 180px; }
+    #link-count { margin-left: auto; color: #64748b; font-size: 11px; }
+    .link-empty { padding: 12px; color: #64748b; font-size: 12px; }
     .link-row .band-preview svg { background: white; border: 1px solid #ddd; border-radius: 3px; }
+    .link-open {
+      display: flex; min-width: 0; align-items: center; gap: 10px;
+      padding: 0; color: inherit; text-align: left; background: transparent;
+      border: 0; cursor: pointer;
+    }
+    .link-open:hover .link-id { color: #1d4ed8; text-decoration: underline; }
+    .link-main-preview { min-width: 0; flex: 1; }
+    .link-head, .link-endpoints { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .link-head { margin-bottom: 4px; }
+    .link-endpoints { color: #64748b; font-size: 11px; }
+    .link-endpoints code { color: #334155; }
+    .link-badge {
+      display: inline-flex; align-items: center; padding: 2px 6px;
+      border-radius: 999px; font-size: 10px; font-weight: 700;
+      background: #f1f5f9; color: #475569;
+    }
+    .link-badge.needs_review { background: #fef3c7; color: #92400e; }
+    .link-badge.accepted { background: #dcfce7; color: #166534; }
+    .link-badge.rejected { background: #fee2e2; color: #991b1b; }
     .link-row .tex-preview {
-      flex: 1; min-width: 0; overflow: hidden; color: #334155;
+      display: block; min-width: 0; overflow: hidden; color: #334155;
       background: #f8fafc; padding: 5px 8px; border-radius: 5px;
       font: 11px ui-monospace, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap;
     }
     .link-row .link-id { color: #64748b; font: 11px ui-monospace, monospace; }
-    .link-row button { padding: 3px 8px; font-size: 11px; }
-    .link-row[data-reasoning]:hover::after {
-      content: "GPT reasoning: " attr(data-reasoning);
-      position: fixed; z-index: 1000; left: 50%; bottom: 18px;
-      width: max-content; max-width: min(560px, calc(100vw - 32px));
-      padding: 12px 15px; color: #f8fafc; background: #172033;
+    .link-actions { display: flex; align-items: flex-start; gap: 5px; }
+    .link-actions button, .link-actions summary {
+      padding: 4px 7px; color: #334155; background: #fff;
+      border: 1px solid #cbd5e1; border-radius: 6px; font-size: 11px;
+      cursor: pointer; list-style: none;
+    }
+    .link-actions button:hover, .link-actions summary:hover { background: #eff6ff; }
+    .link-actions .danger { color: #991b1b; border-color: #fecaca; }
+    .link-action-menu { position: relative; }
+    .link-action-menu[open] { z-index: 4; }
+    .link-menu-body {
+      position: absolute; right: 0; top: calc(100% + 4px); z-index: 5;
+      display: grid; width: max-content; max-width: min(290px, 80vw); gap: 5px;
+      padding: 8px; background: #fff; border: 1px solid #cbd5e1;
+      border-radius: 8px; box-shadow: 0 8px 24px #0f172a22;
+    }
+    .link-menu-body p { margin: 0 0 3px; color: #64748b; font-size: 11px; }
+    .link-editor {
+      grid-column: 1 / -1; padding: 10px; background: #f8fafc;
+      border: 1px solid #dbe3ee; border-radius: 8px;
+    }
+    .link-editor p { margin: 0 0 8px; color: #475569; font-size: 11px; line-height: 1.4; }
+    .link-editor-actions, .link-review-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .link-reasoning, .link-targets { grid-column: 1 / -1; color: #475569; font-size: 11px; }
+    .link-reasoning summary, .link-targets summary { cursor: pointer; }
+    .link-reasoning p { margin: 6px 0; line-height: 1.45; }
+    .link-targets pre {
+      max-height: 220px; overflow: auto; padding: 8px;
+      color: #334155; background: #fff; border: 1px solid #e2e8f0;
+      border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere;
+    }
+    .unlinked-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .unlinked-open { width: 100%; }
+    .unlinked-kind { color: #64748b; font-size: 11px; }
+    #action-toast {
+      position: fixed; right: 20px; bottom: 18px; z-index: 30;
+      display: flex; align-items: center; gap: 12px; max-width: min(520px, calc(100vw - 32px));
+      padding: 10px 12px; color: #f8fafc; background: #172033;
       border: 1px solid #475569; border-radius: 10px;
-      box-shadow: 0 12px 35px #0f172a55; transform: translateX(-50%);
-      white-space: normal; overflow-wrap: anywhere; line-height: 1.55;
-      font-size: 12px; font-weight: 400; pointer-events: none;
+      box-shadow: 0 12px 35px #0f172a55; font-size: 12px;
+    }
+    #action-toast[hidden] { display: none; }
+    #action-toast button {
+      padding: 4px 8px; color: #fff; background: #334155;
+      border: 1px solid #64748b; border-radius: 6px; cursor: pointer;
+    }
+    .band-row.pair-focus, .tex-block.pair-focus { outline: 2px solid #2563eb; outline-offset: -2px; }
+    .band-overlay.pair-focus { outline: 3px solid #2563eb; outline-offset: 2px; }
+    @media (max-width: 760px) {
+      .link-row { grid-template-columns: 1fr; }
+      .link-actions { flex-wrap: wrap; }
+      .link-open { align-items: flex-start; }
     }
     #draw-layer {
       position: absolute; left: 0; top: 0; pointer-events: none;
@@ -297,7 +398,9 @@
     }
     #draw-layer.active {
       pointer-events: auto; cursor: crosshair;
+      touch-action: none;
     }
+    .lasso-preview { position: absolute; left: 0; top: 0; pointer-events: none; }
     .drag-box {
       position: absolute; border: 2px dashed #0055ff;
       background: rgba(0, 85, 255, 0.1); display: none;
@@ -326,7 +429,11 @@
       background: rgba(0, 100, 255, 0.1); cursor: pointer;
     }
     .text-overlay:hover { background: rgba(0, 100, 255, 0.2); }
-    .text-overlay.selected { background: rgba(0, 100, 255, 0.4); border-color: #06f; border-style: solid; }
+    .text-overlay.selected {
+      background: var(--selection-purple-overlay);
+      border-color: var(--selection-purple);
+      border-style: solid;
+    }
 
     @media (max-width: 900px) {
       :root { --sidebar-width: 220px; }
@@ -370,11 +477,23 @@
     <button id="auto-label-btn" class="tool-button primary" title="AI Auto-Label" aria-label="AI Auto-Label">
       <span class="tool-label">AI Auto-Label</span>
     </button>
+    <label class="setting-field" for="drawing-mode">
+      <span class="sidebar-label">Region drawing</span>
+      <select id="drawing-mode">
+        <option value="lasso">Lasso band</option>
+        <option value="box">Rectangle band</option>
+        <option value="exclude">Exclude area from selected band</option>
+      </select>
+    </label>
+    <span class="drawing-help">Trace just outside the content to leave context. Everything outside the lasso is white in GPT crops; select a band and use Exclude area to hide an internal artifact.</span>
     <button id="toggle-draw-btn" class="tool-button" title="Toggle Draw Box" aria-label="Toggle Draw Box">
-      <span class="tool-label">Draw Box: OFF</span>
+      <span class="tool-label">Draw Lasso: OFF</span>
     </button>
     <button id="save-btn" class="tool-button" title="Save Labels" aria-label="Save Labels">
       <span class="tool-label">Save Labels</span>
+    </button>
+    <button id="undo-btn" class="tool-button" title="Nothing to undo" aria-label="Undo" aria-keyshortcuts="Control+Z Meta+Z" disabled>
+      <span class="tool-label">Undo</span>
     </button>
   </section>
 
@@ -385,6 +504,9 @@
     <button id="gpt-match-btn" class="tool-button success" title="Run GPT-4o Match" aria-label="Run GPT-4o Match">
       <span class="tool-label">Run GPT-4o Match</span>
     </button>
+    <button id="gpt-unmatched-btn" class="tool-button" title="Run GPT-4o only on unmatched bands and missing contained regions" aria-label="Match unmatched regions only">
+      <span class="tool-label">Match Unmatched Only</span>
+    </button>
     <details class="utility-details">
       <summary>More tools</summary>
       <div class="settings-actions">
@@ -393,8 +515,9 @@
         <button id="link-text-btn" class="secondary-button" disabled>Link text</button>
         <button id="clear-sel-btn" class="secondary-button">Clear selection</button>
         <button id="clear-bands-btn" class="secondary-button danger">Clear bands</button>
+        <button id="add-pdf-text-bands-btn" class="secondary-button" disabled
+                title="Create editable region bands from selected printed-text spans">Band selected PDF text</button>
         <button id="merge-bands-btn" class="secondary-button">Merge selected regions</button>
-        <button id="split-band-btn" class="secondary-button">Split selected region</button>
         <label class="secondary-button" style="display:flex;align-items:center;gap:8px;">
           <input id="show-detector-boxes" type="checkbox" style="width:auto;margin:0;">
           Show raw detector boxes
@@ -465,9 +588,30 @@
   </main>
 
   <details id="links-pane">
-    <summary class="pane-title">Linked pairs</summary>
+    <summary class="pane-title">
+      <span>Linked pairs</span>
+      <span id="link-count"></span>
+    </summary>
+    <div class="link-toolbar" aria-label="Filter linked pairs">
+      <input id="link-search" type="search" placeholder="Search IDs or linked text"
+             aria-label="Search linked pairs and endpoints">
+      <select id="link-filter" aria-label="Filter linked pairs">
+        <option value="all">All pairs</option>
+        <option value="gpt">GPT suggestions</option>
+        <option value="needs_review">Needs review</option>
+        <option value="accepted">Accepted</option>
+        <option value="rejected">Rejected</option>
+        <option value="unlinked">Unlinked bands / TeX blocks</option>
+      </select>
+      <span id="link-filter-count" aria-live="polite">Click a pair to inspect it</span>
+    </div>
     <div id="link-rows"></div>
   </details>
+  <div id="action-toast" role="status" aria-live="polite" hidden>
+    <span id="action-toast-message"></span>
+    <button id="action-toast-undo" type="button">Undo</button>
+    <button id="action-toast-dismiss" type="button" aria-label="Dismiss notification">×</button>
+  </div>
 </div>
 
 <script>
@@ -485,15 +629,64 @@ const state = {
   saved: true,
   allStrokes: [],
   isDrawingMode: false,
-  splitTargetBandId: null,
+  drawMode: 'lasso',
   pdfTexts: [],
   selectedTexts: new Set(),
   zoomLevel: 1,
   detectorDetections: [],
   proposalDiagnostics: null,
+  editingLinkId: null,
+  undoStack: [],
 };
 
 let courseLoadVersion = 0;
+let undoToastTimer = null;
+const UNDO_HISTORY_LIMIT = 50;
+
+function recordUndo(label) {
+  const snapshot = JSON.parse(JSON.stringify({
+    bands: state.bands,
+    texBlocks: state.texBlocks,
+    links: state.links,
+    detectorDetections: state.detectorDetections,
+    proposalDiagnostics: state.proposalDiagnostics,
+    selectedBands: [...state.selectedBands],
+    selectedBlocks: [...state.selectedBlocks],
+    selectedTexts: [...state.selectedTexts],
+    editingLinkId: state.editingLinkId,
+  }));
+  state.undoStack.push({ label, snapshot });
+  if (state.undoStack.length > UNDO_HISTORY_LIMIT) state.undoStack.shift();
+}
+
+function undoLastAction() {
+  const entry = state.undoStack.pop();
+  if (!entry) return;
+
+  Object.assign(state, entry.snapshot);
+  state.selectedBands = new Set(entry.snapshot.selectedBands);
+  state.selectedBlocks = new Set(entry.snapshot.selectedBlocks);
+  state.selectedTexts = new Set(entry.snapshot.selectedTexts);
+  state.saved = false;
+  hideActionToast();
+  render();
+}
+
+function showUndoToast(message) {
+  const toast = document.getElementById('action-toast');
+  document.getElementById('action-toast-message').textContent = message;
+  toast.hidden = false;
+  clearTimeout(undoToastTimer);
+  undoToastTimer = setTimeout(hideActionToast, 7000);
+}
+
+function hideActionToast() {
+  const toast = document.getElementById('action-toast');
+  if (!toast) return;
+  toast.hidden = true;
+  clearTimeout(undoToastTimer);
+  undoToastTimer = null;
+}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({
@@ -541,32 +734,76 @@ function renderPolylines(polylines, width = 74, height = 26, color = "black") {
 }
 
 let isDragging = false;
-let startX = 0, startY = 0;
+let drawingPoints = [];
 
 function setupDrawing() {
   const img = document.getElementById('pdf-img');
   const wrap = document.getElementById('pdf-wrap');
   if (document.getElementById('draw-layer')) return;
-  
+  const drawingMode = document.getElementById('drawing-mode');
   const drawLayer = document.createElement('div');
   drawLayer.id = 'draw-layer';
   const dragBox = document.createElement('div');
   dragBox.className = 'drag-box';
+  dragBox.style.display = 'none';
+  const previewSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  previewSvg.classList.add('lasso-preview');
+  previewSvg.style.display = 'none';
+  const previewPolygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+  previewSvg.appendChild(previewPolygon);
   drawLayer.appendChild(dragBox);
+  drawLayer.appendChild(previewSvg);
   wrap.appendChild(drawLayer);
 
+  const resizeDrawLayer = () => {
+    const width = img.clientWidth;
+    const height = img.clientHeight;
+    drawLayer.style.width = `${width}px`;
+    drawLayer.style.height = `${height}px`;
+    previewSvg.setAttribute('width', width);
+    previewSvg.setAttribute('height', height);
+    previewSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  };
+  const updateLassoPreview = () => {
+    previewPolygon.setAttribute(
+      'points',
+      drawingPoints.map(point => `${point.x},${point.y}`).join(' ')
+    );
+    const isExclusion = drawingMode.value === 'exclude';
+    previewPolygon.setAttribute('fill', isExclusion ? '#dc262633' : '#2563eb2b');
+    previewPolygon.setAttribute('stroke', isExclusion ? '#dc2626' : '#2563eb');
+    previewPolygon.setAttribute('stroke-width', '2');
+  };
+  const hideDrawingPreview = () => {
+    dragBox.style.display = 'none';
+    previewSvg.style.display = 'none';
+  };
+
   document.getElementById('toggle-draw-btn').onclick = () => {
+    state.drawMode = drawingMode.value;
+    if (!state.isDrawingMode && state.drawMode === 'exclude' && state.selectedBands.size !== 1) {
+      alert('Select exactly one band before excluding an area from its GPT crop.');
+      return;
+    }
     state.isDrawingMode = !state.isDrawingMode;
-    if (!state.isDrawingMode) state.splitTargetBandId = null;
     drawLayer.classList.toggle('active', state.isDrawingMode);
-    drawLayer.style.width = img.clientWidth + 'px';
-    drawLayer.style.height = img.clientHeight + 'px';
+    drawingMode.disabled = state.isDrawingMode;
+    resizeDrawLayer();
+    updateToolbar();
+  };
+
+  drawingMode.onchange = () => {
+    state.drawMode = drawingMode.value;
+    if (state.drawMode === 'exclude' && state.selectedBands.size !== 1) {
+      alert('Select exactly one band before excluding an area from its GPT crop.');
+      drawingMode.value = 'lasso';
+      state.drawMode = 'lasso';
+    }
     updateToolbar();
   };
 
   window.addEventListener('resize', () => {
-    drawLayer.style.width = img.clientWidth + 'px';
-    drawLayer.style.height = img.clientHeight + 'px';
+    resizeDrawLayer();
   });
 
   document.getElementById('sidebar-toggle').onclick = (e) => {
@@ -586,76 +823,93 @@ function setupDrawing() {
   document.getElementById('zoom-out-btn').onclick = () => setZoom(state.zoomLevel - 0.25);
   document.getElementById('zoom-reset-btn').onclick = () => setZoom(1);
 
-  drawLayer.onmousedown = (e) => {
-    if (!state.isDrawingMode) return;
-    isDragging = true;
+  const localPoint = event => {
     const rect = drawLayer.getBoundingClientRect();
-    startX = e.clientX - rect.left;
-    startY = e.clientY - rect.top;
-    dragBox.style.left = startX + 'px';
-    dragBox.style.top = startY + 'px';
-    dragBox.style.width = '0px';
-    dragBox.style.height = '0px';
-    dragBox.style.display = 'block';
+    return {
+      x: Math.max(0, Math.min(img.clientWidth, event.clientX - rect.left)),
+      y: Math.max(0, Math.min(img.clientHeight, event.clientY - rect.top)),
+    };
   };
-
-  drawLayer.onmousemove = (e) => {
-    if (!isDragging) return;
-    const rect = drawLayer.getBoundingClientRect();
-    const curX = e.clientX - rect.left;
-    const curY = e.clientY - rect.top;
-    
-    const left = Math.min(startX, curX);
-    const top = Math.min(startY, curY);
-    const width = Math.abs(curX - startX);
-    const height = Math.abs(curY - startY);
-
-    dragBox.style.left = left + 'px';
-    dragBox.style.top = top + 'px';
-    dragBox.style.width = width + 'px';
-    dragBox.style.height = height + 'px';
-  };
-
-  drawLayer.onmouseup = (e) => {
-    if (!isDragging) return;
+  const finishDrawing = () => {
     isDragging = false;
-    dragBox.style.display = 'none';
+    drawingPoints = [];
+    hideDrawingPreview();
+  };
 
-    const rect = drawLayer.getBoundingClientRect();
-    const curX = e.clientX - rect.left;
-    const curY = e.clientY - rect.top;
-
-    const screenX0 = Math.min(startX, curX);
-    const screenY0 = Math.min(startY, curY);
-    const screenX1 = Math.max(startX, curX);
-    const screenY1 = Math.max(startY, curY);
-
-    if (screenX1 - screenX0 < 5 || screenY1 - screenY0 < 5) return;
-
-    const dispW = img.clientWidth, dispH = img.clientHeight;
-    const [pw, ph] = state.pageSize;
-    const [ix0, iy0, ix1, iy1] = state.inkBbox || [0, 0, pw, ph];
-    const [px0, py0, px1, py1] = state.pdfInkBbox || [0, 0, pw, ph];
-
-    const sx = (px1 - px0) / Math.max(ix1 - ix0, 1e-6);
-    const sy = (py1 - py0) / Math.max(iy1 - iy0, 1e-6);
-
-    const pdfX0 = (screenX0 / dispW) * pw;
-    const pdfY0 = (screenY0 / dispH) * ph;
-    const pdfX1 = (screenX1 / dispW) * pw;
-    const pdfY1 = (screenY1 / dispH) * ph;
-
-    const inkX0 = ((pdfX0 - px0) / sx) + ix0;
-    const inkY0 = ((pdfY0 - py0) / sy) + iy0;
-    const inkX1 = ((pdfX1 - px0) / sx) + ix0;
-    const inkY1 = ((pdfY1 - py0) / sy) + iy0;
-
-    if (state.splitTargetBandId) {
-      splitBandByBox(state.splitTargetBandId, inkX0, inkY0, inkX1, inkY1);
+  drawLayer.onpointerdown = (e) => {
+    if (!state.isDrawingMode) return;
+    if (state.drawMode === 'exclude' && state.selectedBands.size !== 1) {
+      alert('Select exactly one band before excluding an area from its GPT crop.');
       return;
     }
-    createManualBand(inkX0, inkY0, inkX1, inkY1);
+    e.preventDefault();
+    drawLayer.setPointerCapture(e.pointerId);
+    isDragging = true;
+    const point = localPoint(e);
+    drawingPoints = [point];
+    if (state.drawMode === 'box') {
+      dragBox.style.left = `${point.x}px`;
+      dragBox.style.top = `${point.y}px`;
+      dragBox.style.width = '0px';
+      dragBox.style.height = '0px';
+      dragBox.style.display = 'block';
+    } else {
+      previewSvg.style.display = 'block';
+      updateLassoPreview();
+    }
   };
+
+  drawLayer.onpointermove = (e) => {
+    if (!isDragging) return;
+    const point = localPoint(e);
+    if (state.drawMode === 'box') {
+      const start = drawingPoints[0];
+      dragBox.style.left = `${Math.min(start.x, point.x)}px`;
+      dragBox.style.top = `${Math.min(start.y, point.y)}px`;
+      dragBox.style.width = `${Math.abs(start.x - point.x)}px`;
+      dragBox.style.height = `${Math.abs(start.y - point.y)}px`;
+      return;
+    }
+    const last = drawingPoints[drawingPoints.length - 1];
+    if (Math.hypot(point.x - last.x, point.y - last.y) >= 3) {
+      drawingPoints.push(point);
+      updateLassoPreview();
+    }
+  };
+
+  drawLayer.onpointerup = (e) => {
+    if (!isDragging) return;
+    const endPoint = localPoint(e);
+    if (state.drawMode === 'box') {
+      const start = drawingPoints[0];
+      finishDrawing();
+      if (Math.abs(start.x - endPoint.x) < 5 || Math.abs(start.y - endPoint.y) < 5) return;
+      const box = screenPointsToInk([
+        { x: Math.min(start.x, endPoint.x), y: Math.min(start.y, endPoint.y) },
+        { x: Math.max(start.x, endPoint.x), y: Math.min(start.y, endPoint.y) },
+        { x: Math.max(start.x, endPoint.x), y: Math.max(start.y, endPoint.y) },
+        { x: Math.min(start.x, endPoint.x), y: Math.max(start.y, endPoint.y) },
+      ]);
+      createManualBand(box[0][0], box[0][1], box[2][0], box[2][1]);
+      return;
+    }
+
+    const points = [...drawingPoints, endPoint];
+    finishDrawing();
+    const polygon = screenPointsToInk(points);
+    if (!isValidPolygon(polygon)) {
+      alert('A lasso needs at least three points and a visible enclosed area.');
+      return;
+    }
+    if (state.drawMode === 'exclude') {
+      excludePolygonFromBand([...state.selectedBands][0], polygon);
+    } else {
+      createManualBandFromPolygon(polygon);
+    }
+  };
+  drawLayer.onpointercancel = finishDrawing;
+  state.drawMode = drawingMode.value;
+  resizeDrawLayer();
 }
 
 function setupRightPaneResize() {
@@ -748,31 +1002,68 @@ function setupRightPaneResize() {
   updateControls(panel.getBoundingClientRect().width);
 }
 
+function strokeCenterInsideBox(stroke, x0, y0, x1, y1) {
+  const [sx0, sy0, sx1, sy1] = stroke.bbox;
+  const cx = (sx0 + sx1) / 2, cy = (sy0 + sy1) / 2;
+  return x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1;
+}
+
+function screenPointsToInk(points) {
+  const [pageWidth, pageHeight] = state.pageSize;
+  const [inkX0, inkY0, inkX1, inkY1] = state.inkBbox
+    || [0, 0, pageWidth, pageHeight];
+  const [pdfX0, pdfY0, pdfX1, pdfY1] = state.pdfInkBbox
+    || [0, 0, pageWidth, pageHeight];
+  const sx = (pdfX1 - pdfX0) / Math.max(inkX1 - inkX0, 1e-6);
+  const sy = (pdfY1 - pdfY0) / Math.max(inkY1 - inkY0, 1e-6);
+  const img = document.getElementById('pdf-img');
+  return points.map(point => {
+    const pdfX = (point.x / Math.max(img.clientWidth, 1)) * pageWidth;
+    const pdfY = (point.y / Math.max(img.clientHeight, 1)) * pageHeight;
+    return [
+      ((pdfX - pdfX0) / sx) + inkX0,
+      ((pdfY - pdfY0) / sy) + inkY0,
+    ];
+  });
+}
+
+function isValidPolygon(points) {
+  if (!Array.isArray(points) || points.length < 3) return false;
+  let twiceArea = 0;
+  for (let index = 0; index < points.length; index++) {
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    twiceArea += current[0] * next[1] - next[0] * current[1];
+  }
+  return Number.isFinite(twiceArea) && Math.abs(twiceArea) > 2;
+}
+
+function pointInsidePolygon(x, y, polygon) {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    const crosses = (yi > y) !== (yj > y)
+      && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+function strokeCenterInsidePolygon(stroke, polygon) {
+  const [x0, y0, x1, y1] = stroke.bbox;
+  return pointInsidePolygon((x0 + x1) / 2, (y0 + y1) / 2, polygon);
+}
+
 function createManualBand(ix0, iy0, ix1, iy1) {
   if (!state.allStrokes || state.allStrokes.length === 0) {
     alert("Error: state.allStrokes is empty!");
     return;
   }
 
-  const selectedStrokes = [];
-  const polylines = [];
-
-  const buffer = 5.0;
-  const check_x0 = ix0 - buffer;
-  const check_y0 = iy0 - buffer;
-  const check_x1 = ix1 + buffer;
-  const check_y1 = iy1 + buffer;
-
-  for (const s of state.allStrokes) {
-    const [sx0, sy0, sx1, sy1] = s.bbox;
-    
-    if (sx0 <= check_x1 && sx1 >= check_x0 && sy0 <= check_y1 && sy1 >= check_y0) {
-      selectedStrokes.push(s.id);
-      if (s.polylines && s.polylines[0]) {
-          polylines.push(s.polylines[0]);
-      }
-    }
-  }
+  const selectedStrokes = state.allStrokes
+    .filter(stroke => strokeCenterInsideBox(stroke, ix0, iy0, ix1, iy1))
+    .map(stroke => stroke.id);
 
   if (selectedStrokes.length === 0) {
     console.warn("Drawn box coords (InkML):", {ix0, iy0, ix1, iy1});
@@ -780,16 +1071,52 @@ function createManualBand(ix0, iy0, ix1, iy1) {
     return;
   }
 
-  const newBand = {
-    id: 'manual_' + Date.now(),
-    source: 'manual',
-    region_kind: 'other',
-    stroke_ids: selectedStrokes,
-    bbox: [ix0, iy0, ix1, iy1],
-    polylines: polylines
-  };
+  const newBand = makeBandFromStrokeIds(`manual_${Date.now()}`, selectedStrokes);
+  if (!newBand) {
+    alert("The selected strokes could not be resolved.");
+    return;
+  }
 
+  recordUndo('Create region');
   state.bands.push(newBand);
+  state.saved = false;
+  render();
+}
+
+function createManualBandFromPolygon(polygon) {
+  if (!state.allStrokes?.length) {
+    alert('No strokes are available to create a lasso band.');
+    return;
+  }
+  const selectedStrokes = state.allStrokes
+    .filter(stroke => strokeCenterInsidePolygon(stroke, polygon))
+    .map(stroke => stroke.id);
+  if (!selectedStrokes.length) {
+    alert('The lasso did not enclose any stroke centers. Trace around the strokes and try again.');
+    return;
+  }
+  const newBand = makeBandFromStrokeIds(`manual_${Date.now()}`, selectedStrokes, {
+    gpt_include_polygons: [polygon],
+  });
+  if (!newBand) {
+    alert('The lasso-selected strokes could not be resolved.');
+    return;
+  }
+  recordUndo('Create lasso region');
+  state.bands.push(newBand);
+  state.selectedBands = new Set([newBand.id]);
+  state.saved = false;
+  render();
+}
+
+function excludePolygonFromBand(bandId, polygon) {
+  const band = state.bands.find(candidate => candidate.id === bandId);
+  if (!band) return;
+  recordUndo('Exclude area from GPT crop');
+  band.gpt_exclude_polygons = [
+    ...(band.gpt_exclude_polygons || []),
+    polygon,
+  ];
   state.saved = false;
   render();
 }
@@ -817,70 +1144,172 @@ function makeBandFromStrokeIds(id, strokeIds, attributes = {}) {
   };
 }
 
-function splitBandByBox(bandId, x0, y0, x1, y1) {
-  const band = state.bands.find(candidate => candidate.id === bandId);
-  if (!band) return;
-  const inside = [], outside = [];
-  for (const strokeId of band.stroke_ids || []) {
-    const stroke = state.allStrokes.find(candidate => candidate.id === strokeId);
-    if (!stroke) continue;
-    const [sx0, sy0, sx1, sy1] = stroke.bbox;
-    const cx = (sx0 + sx1) / 2, cy = (sy0 + sy1) / 2;
-    (x0 <= cx && cx <= x1 && y0 <= cy && cy <= y1 ? inside : outside).push(strokeId);
+function makePdfTextBand(text, occupiedIds = new Set(state.bands.map(band => band.id))) {
+  if (
+    text.id == null
+    || !Array.isArray(text.bbox)
+    || text.bbox.length !== 4
+    || text.bbox.some(value => !Number.isFinite(value))
+  ) return null;
+  const [pageWidth, pageHeight] = state.pageSize;
+  const [ix0, iy0, ix1, iy1] = state.inkBbox || [0, 0, pageWidth, pageHeight];
+  const [px0, py0, px1, py1] = state.pdfInkBbox || [0, 0, pageWidth, pageHeight];
+  const sx = (px1 - px0) / Math.max(ix1 - ix0, 1e-6);
+  const sy = (py1 - py0) / Math.max(iy1 - iy0, 1e-6);
+  if (!Number.isFinite(sx) || !Number.isFinite(sy) || sx <= 0 || sy <= 0) return null;
+
+  const pdfTextId = String(text.id);
+  let id = pdfTextId;
+  let suffix = 2;
+  while (occupiedIds.has(id)) id = `${pdfTextId}_typed_${suffix++}`;
+  occupiedIds.add(id);
+
+  const [x0, y0, x1, y1] = text.bbox;
+  return {
+    id,
+    source: 'pdf_text',
+    detector_class: 'pdf_text',
+    region_kind: 'text',
+    stroke_ids: [],
+    polylines: [],
+    bbox: [
+      (x0 - px0) / sx + ix0,
+      (y0 - py0) / sy + iy0,
+      (x1 - px0) / sx + ix0,
+      (y1 - py0) / sy + iy0,
+    ],
+    detector_bbox_pdf: [...text.bbox],
+    ignored: false,
+    is_typed: true,
+    pdf_text_id: pdfTextId,
+    text: text.text || '',
+    type: 'TEXT',
+    target_latex: 'PENDING',
+  };
+}
+
+function addSelectedPdfTextBands() {
+  const selectedTexts = state.pdfTexts.filter(text => state.selectedTexts.has(text.id));
+  if (!selectedTexts.length) return;
+
+  const occupiedIds = new Set(state.bands.map(band => band.id));
+  const addedBands = [];
+  const selectedBandIds = new Set(state.selectedBands);
+  const handledTextIds = new Set();
+  const failedTextIds = [];
+  for (const text of selectedTexts) {
+    const existing = state.bands.find(band =>
+      band.source === 'pdf_text' && (band.pdf_text_id || band.id) === text.id
+    );
+    if (existing) {
+      selectedBandIds.add(existing.id);
+      handledTextIds.add(text.id);
+      continue;
+    }
+    const band = makePdfTextBand(text, occupiedIds);
+    if (band) {
+      addedBands.push(band);
+      selectedBandIds.add(band.id);
+      handledTextIds.add(text.id);
+    } else {
+      failedTextIds.push(text.id);
+    }
   }
-  if (!inside.length || !outside.length) {
-    alert('The split box must contain some, but not all, strokes in the selected region.');
+  if (addedBands.length) {
+    recordUndo('Create PDF text bands');
+    state.bands.push(...addedBands);
+    state.saved = false;
+  }
+  if (!handledTextIds.size) {
+    alert(`Could not create bands for selected PDF text: ${failedTextIds.join(', ')}`);
     return;
   }
-
-  const stamp = Date.now();
-  const inherited = {
-    region_kind: band.region_kind || 'other',
-    ignored: Boolean(band.ignored),
-    parent_id: band.id,
-    target_latex: band.target_latex,
-    text: band.text,
-    type: band.type
-  };
-  const children = [
-    makeBandFromStrokeIds(`manual_${stamp}_a`, inside, inherited),
-    makeBandFromStrokeIds(`manual_${stamp}_b`, outside, inherited)
-  ].filter(Boolean);
-  const childIds = children.map(child => child.id);
-  state.bands = state.bands.filter(candidate => candidate.id !== bandId).concat(children);
-  state.links = state.links.map(link => {
-    const bandIds = link.band_ids || [];
-    return bandIds.includes(bandId)
-      ? { ...link, band_ids: [...new Set(bandIds.flatMap(id => id === bandId ? childIds : [id]))] }
-      : link;
-  });
   state.selectedBands.clear();
-  state.splitTargetBandId = null;
-  state.isDrawingMode = false;
-  document.getElementById('draw-layer').classList.remove('active');
-  state.saved = false;
+  for (const id of selectedBandIds) state.selectedBands.add(id);
+  for (const id of handledTextIds) state.selectedTexts.delete(id);
+  if (failedTextIds.length) {
+    alert(`Could not create bands for selected PDF text: ${failedTextIds.join(', ')}`);
+  }
   render();
 }
 
 function mergeSelectedBands() {
-  const selected = state.bands.filter(band => state.selectedBands.has(band.id));
+  const selectedBands = state.bands.filter(band => state.selectedBands.has(band.id));
+  const occupiedIds = new Set(state.bands.map(band => band.id));
+  const selectedPdfTexts = state.pdfTexts.filter(text => state.selectedTexts.has(text.id));
+  const selectedPdfTextBands = selectedPdfTexts
+    .map(text => makePdfTextBand(text, occupiedIds))
+    .filter(Boolean);
+  const selected = [...selectedBands, ...selectedPdfTextBands];
   if (selected.length < 2) {
-    alert('Select at least two regions to merge.');
+    alert('Select at least two regions or PDF text spans to merge.');
     return;
   }
   const strokeIds = [...new Set(selected.flatMap(band => band.stroke_ids || []))];
   const kinds = new Set(selected.map(band => band.region_kind || 'other'));
-  const merged = makeBandFromStrokeIds(`manual_merge_${Date.now()}`, strokeIds, {
+  const hasIncludedMasks = selected.some(band => band.gpt_include_polygons?.length);
+  const includePolygons = hasIncludedMasks
+    ? selected.flatMap(band => (
+        band.gpt_include_polygons?.length
+          ? band.gpt_include_polygons
+          : band.bbox
+            ? [[
+                [band.bbox[0], band.bbox[1]],
+                [band.bbox[2], band.bbox[1]],
+                [band.bbox[2], band.bbox[3]],
+                [band.bbox[0], band.bbox[3]],
+              ]]
+            : []
+      ))
+    : [];
+  const excludePolygons = selected.flatMap(band => band.gpt_exclude_polygons || []);
+  const attributes = {
     source: 'manual-merge',
     region_kind: kinds.size === 1 ? (selected[0].region_kind || 'other') : 'other',
     ignored: selected.every(band => band.ignored),
-    merged_from: selected.map(band => band.id)
-  });
-  if (!merged) {
-    alert('The selected regions contain no available strokes.');
+    merged_from: selected.map(band => band.id),
+    ...(includePolygons.length ? { gpt_include_polygons: includePolygons } : {}),
+    ...(excludePolygons.length ? { gpt_exclude_polygons: excludePolygons } : {}),
+  };
+  const mergedId = `manual_merge_${Date.now()}`;
+  const strokeMerged = makeBandFromStrokeIds(
+    mergedId,
+    strokeIds,
+    attributes,
+  );
+  const boxes = selected.map(band => band.bbox).filter(box => Array.isArray(box) && box.length === 4);
+  if (strokeMerged?.bbox) boxes.push(strokeMerged.bbox);
+  if (!boxes.length) {
+    alert('The selected regions have no usable bounds.');
     return;
   }
-  const mergedIds = new Set(selected.map(band => band.id));
+  const pdfTextIds = [...new Set(selected.flatMap(band => [
+    ...(Array.isArray(band.pdf_text_ids) ? band.pdf_text_ids : []),
+    ...(band.pdf_text_id ? [band.pdf_text_id] : band.source === 'pdf_text' ? [band.id] : []),
+  ]))];
+  const combinedText = selected
+    .filter(band => band.source === 'pdf_text' || band.is_typed || band.pdf_text_id || band.pdf_text_ids?.length)
+    .map(band => band.text)
+    .filter(text => typeof text === 'string' && text.trim())
+    .join('\n');
+  const merged = {
+    ...(strokeMerged || {}),
+    ...attributes,
+    id: mergedId,
+    stroke_ids: strokeIds,
+    polylines: strokeMerged?.polylines || [],
+    bbox: [
+      Math.min(...boxes.map(box => box[0])),
+      Math.min(...boxes.map(box => box[1])),
+      Math.max(...boxes.map(box => box[2])),
+      Math.max(...boxes.map(box => box[3])),
+    ],
+    is_typed: strokeIds.length === 0 && Boolean(combinedText),
+    ...(combinedText ? { text: combinedText } : {}),
+    ...(pdfTextIds.length ? { pdf_text_ids: pdfTextIds } : {}),
+  };
+  const mergedIds = new Set(selectedBands.map(band => band.id));
+  recordUndo('Merge regions');
   state.bands = state.bands.filter(band => !mergedIds.has(band.id)).concat(merged);
   state.links = state.links.map(link => {
     const bandIds = link.band_ids || [];
@@ -890,23 +1319,23 @@ function mergeSelectedBands() {
   });
   state.selectedBands.clear();
   state.selectedBands.add(merged.id);
+  const mergedPdfTextIds = new Set(selectedPdfTextBands.map(band => band.pdf_text_id));
+  for (const text of selectedPdfTexts) {
+    if (mergedPdfTextIds.has(String(text.id))) state.selectedTexts.delete(text.id);
+  }
+  const unmergedTextIds = selectedPdfTexts
+    .filter(text => !mergedPdfTextIds.has(String(text.id)))
+    .map(text => text.id);
   state.saved = false;
   render();
-}
-
-function startBandSplit() {
-  if (state.selectedBands.size !== 1) {
-    alert('Select exactly one region before splitting it.');
-    return;
+  if (unmergedTextIds.length) {
+    alert(`Could not include selected PDF text: ${unmergedTextIds.join(', ')}`);
   }
-  state.splitTargetBandId = [...state.selectedBands][0];
-  state.isDrawingMode = true;
-  document.getElementById('draw-layer').classList.add('active');
-  render();
 }
 
 document.getElementById('clear-bands-btn').onclick = () => {
   if (confirm("Clear all existing bands? (Strokes will not be deleted, just the grouping)")) {
+    if (state.bands.length || state.links.length) recordUndo('Clear regions');
     state.bands = [];
     state.links = [];
     state.selectedBands.clear();
@@ -939,7 +1368,10 @@ async function fetchCourses() {
 
 async function loadCourse(key) {
   const loadVersion = ++courseLoadVersion;
+  let repairedLinkIds = false;
   state.key = key;
+  state.editingLinkId = null;
+  hideActionToast();
   const appShell = document.getElementById('app-shell');
   const loadingOverlay = document.getElementById('loading-overlay');
   const loadingMessage = document.getElementById('loading-message');
@@ -953,10 +1385,10 @@ async function loadCourse(key) {
   state.bands = [];
   state.texBlocks = [];
   state.links = [];
+  state.undoStack = [];
   state.allStrokes = [];
   state.detectorDetections = [];
   state.proposalDiagnostics = null;
-  state.splitTargetBandId = null;
   state.isDrawingMode = false;
   document.getElementById('draw-layer')?.classList.remove('active');
   state.pdfTexts = [];
@@ -1006,7 +1438,11 @@ async function loadCourse(key) {
       state.texBlocks  = Array.isArray(existing.tex_blocks) && existing.tex_blocks.length
         ? existing.tex_blocks
         : seg_data.tex_blocks;
-      state.links      = existing.links || [];
+      const normalizedLinks = normalizeUniqueLinkIds(
+        Array.isArray(existing.links) ? existing.links : [],
+      );
+      state.links = normalizedLinks.links;
+      repairedLinkIds = normalizedLinks.changed;
       state.detectorDetections = existing.detector_detections || [];
       state.proposalDiagnostics = existing.proposal_diagnostics || null;
     } else {
@@ -1020,7 +1456,7 @@ async function loadCourse(key) {
     state.selectedBands.clear();
     state.selectedBlocks.clear();
     state.selectedTexts.clear();
-    state.saved = true;
+    state.saved = !repairedLinkIds;
     render();
     appShell.classList.remove('is-loading');
     appShell.setAttribute('aria-busy', 'false');
@@ -1034,6 +1470,8 @@ async function loadCourse(key) {
 }
 
 async function saveLabels() {
+  if (!state.key) throw new Error('Select a course before saving labels.');
+
   const payload = {
     course_key: state.key,
     page_size:  state.pageSize,
@@ -1050,9 +1488,14 @@ async function saveLabels() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
+  if (!r.ok) {
+    const error = await r.text();
+    throw new Error(`Could not save labels (${r.status}): ${error.substring(0, 500)}`);
+  }
   const data = await r.json();
   state.saved = true;
-  document.getElementById('status').textContent = 'saved ' + data.path;
+  document.getElementById('status').textContent =
+    `saved labels and summary · ${data.path} · ${data.summary_path}`;
 }
 
 function toggleBand(id) {
@@ -1066,12 +1509,118 @@ function toggleBlock(id) {
   render();
 }
 
+function linkBandIds(link) {
+  return link.band_ids || (link.band_id ? [link.band_id] : []);
+}
+
+function linkBlockIds(link) {
+  return link.tex_block_ids?.length
+    ? link.tex_block_ids
+    : (link.block_id ? [link.block_id] : []);
+}
+
+function linkReviewStatus(link) {
+  if (['needs_review', 'accepted', 'rejected'].includes(link.review_status)) {
+    return link.review_status;
+  }
+  return ['GPT', 'AI'].includes(link.type) ? 'needs_review' : 'accepted';
+}
+
+function normalizeUniqueLinkIds(links, reservedLinks = []) {
+  const usedIds = new Set(
+    reservedLinks
+      .map(link => link?.id)
+      .filter(id => typeof id === 'string' && id),
+  );
+  let changed = false;
+  const normalizedLinks = links.map((link, index) => {
+    const originalId = typeof link?.id === 'string' && link.id
+      ? link.id
+      : `link_${index + 1}`;
+    let id = originalId;
+    let suffix = 2;
+    while (usedIds.has(id)) {
+      id = `${originalId}_${suffix}`;
+      suffix += 1;
+    }
+    usedIds.add(id);
+    if (link?.id === id) return link;
+    changed = true;
+    return { ...link, id };
+  });
+  return { links: normalizedLinks, changed };
+}
+
+function scrollToLinkedEndpoints(link) {
+  const bandIds = linkBandIds(link);
+  const blockIds = linkBlockIds(link);
+  const textIds = link.text_ids || [];
+  const pdfPane = document.getElementById('pdf-pane');
+  const overlay = [...document.querySelectorAll('.band-overlay, .text-overlay')]
+    .find(element => bandIds.includes(element.dataset.bandId)
+      || textIds.includes(element.dataset.textId));
+  if (overlay) {
+    overlay.classList.add('pair-focus');
+    overlay.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+    setTimeout(() => overlay.classList.remove('pair-focus'), 1800);
+  } else if (pdfPane) {
+    pdfPane.scrollTop = 0;
+  }
+
+  const bandRow = [...document.querySelectorAll('.band-row')]
+    .find(element => bandIds.includes(element.dataset.bandId));
+  if (bandRow) {
+    bandRow.classList.add('pair-focus');
+    bandRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => bandRow.classList.remove('pair-focus'), 1800);
+  }
+  const texBlock = [...document.querySelectorAll('.tex-block')]
+    .find(element => blockIds.includes(element.dataset.blockId));
+  if (texBlock) {
+    texBlock.classList.add('pair-focus');
+    texBlock.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => texBlock.classList.remove('pair-focus'), 1800);
+  }
+}
+
+function openLinkedPair(link) {
+  state.selectedBands = new Set(linkBandIds(link));
+  state.selectedBlocks = new Set(linkBlockIds(link));
+  state.selectedTexts = new Set(link.text_ids || []);
+  state.editingLinkId = null;
+  document.getElementById('links-pane').open = true;
+  render();
+  requestAnimationFrame(() => scrollToLinkedEndpoints(link));
+}
+
+function selectUnlinkedEndpoint(kind, id) {
+  state.editingLinkId = null;
+  state.selectedBands = new Set(kind === 'band' ? [id] : []);
+  state.selectedBlocks = new Set(kind === 'block' ? [id] : []);
+  state.selectedTexts = new Set(kind === 'text' ? [id] : []);
+  render();
+  requestAnimationFrame(() => {
+    const selector = kind === 'band' ? '.band-overlay'
+      : kind === 'block' ? '.tex-block'
+      : '.text-overlay';
+    const element = [...document.querySelectorAll(selector)].find(candidate => (
+      kind === 'band' ? candidate.dataset.bandId === id
+        : kind === 'block' ? candidate.dataset.blockId === id
+        : candidate.dataset.textId === id
+    ));
+    element?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  });
+}
+
 function createLink() {
   if (!state.selectedBands.size || !state.selectedBlocks.size) return;
+  recordUndo('Create link');
   state.links.push({
     id: 'l_' + state.links.length.toString().padStart(3, '0'),
     band_ids:      [...state.selectedBands],
     tex_block_ids: [...state.selectedBlocks],
+    review_status: 'accepted',
+    manually_edited: true,
   });
   state.selectedBands.clear();
   state.selectedBlocks.clear();
@@ -1111,12 +1660,15 @@ function createCustomLink() {
     ];
   }
 
+  recordUndo('Create custom link');
   state.links.push({
     id: 'l_' + state.links.length.toString().padStart(3, '0'),
     type: 'custom',
     band_ids: [...state.selectedBands],
     target_type: targetType,
     target_text: targetText,
+    review_status: 'accepted',
+    manually_edited: true,
     meta: { stroke_count: strokeCount, bbox_norm: bboxNorm }
   });
 
@@ -1126,10 +1678,101 @@ function createCustomLink() {
   render();
 }
 
-function deleteLink(id) {
-  state.links = state.links.filter(l => l.id !== id);
+function markLinkReview(id, status) {
+  const link = state.links.find(candidate => candidate.id === id);
+  if (!link || linkReviewStatus(link) === status) return;
+  recordUndo(status === 'needs_review' ? 'Reopen pair review' : `Mark pair ${status}`);
+  link.review_status = status;
   state.saved = false;
   render();
+  showUndoToast(
+    status === 'needs_review'
+      ? 'Pair returned to review. Save labels to persist.'
+      : `Pair marked ${status.replace('_', ' ')}. Save labels to persist.`
+  );
+}
+
+function beginLinkEdit(id) {
+  const link = state.links.find(candidate => candidate.id === id);
+  if (!link) return;
+  state.editingLinkId = id;
+  state.selectedBands = new Set(linkBandIds(link));
+  state.selectedBlocks = new Set(linkBlockIds(link));
+  render();
+}
+
+function clearLinkEditSelection(kind) {
+  if (kind === 'band') state.selectedBands.clear();
+  else state.selectedBlocks.clear();
+  render();
+}
+
+function cancelLinkEdit() {
+  state.editingLinkId = null;
+  render();
+}
+
+function applyLinkEdit(id) {
+  const link = state.links.find(candidate => candidate.id === id);
+  if (!link) return;
+  if (!state.selectedBands.size || !state.selectedBlocks.size) {
+    alert('Select at least one band and one TeX block before applying the match.');
+    return;
+  }
+  const bandIds = [...state.selectedBands];
+  const blockIds = [...state.selectedBlocks];
+  const unchanged = bandIds.length === linkBandIds(link).length
+    && bandIds.every(bandId => linkBandIds(link).includes(bandId))
+    && blockIds.length === linkBlockIds(link).length
+    && blockIds.every(blockId => linkBlockIds(link).includes(blockId));
+  if (unchanged) {
+    state.editingLinkId = null;
+    render();
+    return;
+  }
+
+  recordUndo('Change linked pair');
+  link.band_ids = bandIds;
+  link.tex_block_ids = blockIds;
+  link.review_status = 'accepted';
+  link.manually_edited = true;
+  state.editingLinkId = null;
+  state.saved = false;
+  render();
+  showUndoToast('Pair updated and marked accepted. Save labels to persist.');
+}
+
+function clearGeneratedTargetsForLink(link) {
+  const targetBandIds = relatedLinkBandIds(link);
+  const blockIds = linkBlockIds(link);
+  let cleared = 0;
+  for (const band of state.bands) {
+    if (!targetBandIds.has(band.id)) continue;
+    if (blockIds.length && !blockIds.includes(band.target_tex_block_id)) continue;
+    if (typeof band.target_latex !== 'string' || band.target_latex === 'PENDING') continue;
+    delete band.target_latex;
+    delete band.target_tex_block_id;
+    cleared++;
+  }
+  return cleared;
+}
+
+function unlinkLink(id, clearTargets = false) {
+  const link = state.links.find(candidate => candidate.id === id);
+  if (!link) return;
+  recordUndo(clearTargets ? 'Unlink pair and clear GPT target' : 'Unlink pair');
+  const clearedTargets = clearTargets && link.type === 'GPT'
+    ? clearGeneratedTargetsForLink(link)
+    : 0;
+  state.links = state.links.filter(candidate => candidate.id !== id);
+  if (state.editingLinkId === id) state.editingLinkId = null;
+  state.saved = false;
+  render();
+  showUndoToast(
+    clearedTargets
+      ? `Pair unlinked; cleared ${clearedTargets} generated target(s). Save labels to persist.`
+      : 'Pair unlinked; generated targets were kept. Save labels to persist.'
+  );
 }
 
 function clearSelection() {
@@ -1149,11 +1792,14 @@ function render() {
 
 function createTextLink() {
   if (!state.selectedTexts.size || !state.selectedBlocks.size) return;
+  recordUndo('Create text link');
   state.links.push({
     id: 'l_' + state.links.length.toString().padStart(3, '0'),
     type: 'typed_text',
     text_ids: [...state.selectedTexts],
     tex_block_ids: [...state.selectedBlocks],
+    review_status: 'accepted',
+    manually_edited: true,
   });
   state.selectedTexts.clear();
   state.selectedBlocks.clear();
@@ -1180,6 +1826,12 @@ function renderPDF() {
   if (drawLayer) {
     drawLayer.style.width = dispW + 'px';
     drawLayer.style.height = dispH + 'px';
+    const previewSvg = drawLayer.querySelector('.lasso-preview');
+    if (previewSvg) {
+      previewSvg.setAttribute('width', dispW);
+      previewSvg.setAttribute('height', dispH);
+      previewSvg.setAttribute('viewBox', `0 0 ${dispW} ${dispH}`);
+    }
   }
 
   const [pw, ph] = state.pageSize;
@@ -1199,6 +1851,7 @@ function renderPDF() {
 
     const d = document.createElement('div');
     d.className = 'band-overlay';
+    d.dataset.bandId = b.id;
     const color = regionKindColor(b.region_kind);
     d.style.setProperty('--region-kind-color', color);
     d.style.setProperty('--region-kind-fill', `${color}14`);
@@ -1233,14 +1886,16 @@ function renderPDF() {
     }
   }
 
-  const typedBandIds = new Set(
-    state.bands.filter(band => band.source === 'pdf_text').map(band => band.id)
-  );
+  const typedBandIds = new Set(state.bands.flatMap(band => [
+    ...(band.source === 'pdf_text' ? [band.pdf_text_id || band.id] : []),
+    ...(Array.isArray(band.pdf_text_ids) ? band.pdf_text_ids : []),
+  ]));
   for (const t of state.pdfTexts) {
     if (typedBandIds.has(t.id)) continue;
     const [tx0, ty0, tx1, ty1] = t.bbox;
     const d = document.createElement('div');
     d.className = 'text-overlay';
+    d.dataset.textId = t.id;
     d.style.left = (tx0 * fx) + 'px';
     d.style.top = (ty0 * fy) + 'px';
     d.style.width = Math.max(4, (tx1 - tx0) * fx) + 'px';
@@ -1258,6 +1913,50 @@ function renderPDF() {
     };
     layer.appendChild(d);
   }
+
+  const maskPolygons = state.bands.flatMap(band => [
+    ...(band.gpt_include_polygons || []).map(points => ({ points, kind: 'include' })),
+    ...(band.gpt_exclude_polygons || []).map(points => ({ points, kind: 'exclude' })),
+  ]);
+  if (maskPolygons.length) {
+    const maskSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    maskSvg.setAttribute('width', dispW);
+    maskSvg.setAttribute('height', dispH);
+    maskSvg.setAttribute('viewBox', `0 0 ${dispW} ${dispH}`);
+    Object.assign(maskSvg.style, {
+      position: 'absolute',
+      left: '0',
+      top: '0',
+      pointerEvents: 'none',
+      overflow: 'visible',
+    });
+    for (const { points, kind } of maskPolygons) {
+      if (
+        !Array.isArray(points)
+        || points.length < 3
+        || points.some(point => (
+          !Array.isArray(point)
+          || point.length !== 2
+          || !point.every(Number.isFinite)
+        ))
+      ) continue;
+      const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      polygon.setAttribute('points', points.map(([x, y]) => {
+        const pdfX = (x - ix0) * sx + px0;
+        const pdfY = (y - iy0) * sy + py0;
+        return `${pdfX * fx},${pdfY * fy}`;
+      }).join(' '));
+      polygon.setAttribute('fill', kind === 'exclude' ? '#dc262626' : '#2563eb20');
+      polygon.setAttribute('stroke', kind === 'exclude' ? '#dc2626' : '#2563eb');
+      polygon.setAttribute('stroke-width', '2');
+      polygon.setAttribute('stroke-dasharray', kind === 'exclude' ? '6 4' : '');
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      title.textContent = kind === 'exclude' ? 'Excluded from GPT crop' : 'Included in GPT crop';
+      polygon.appendChild(title);
+      maskSvg.appendChild(polygon);
+    }
+    layer.appendChild(maskSvg);
+  }
 }
 
 function renderBandsList() {
@@ -1267,15 +1966,29 @@ function renderBandsList() {
   for (const b of state.bands) {
     const row = document.createElement('div');
     row.className = 'band-row';
+    row.dataset.bandId = b.id;
+    const hasTarget = typeof b.target_latex === 'string' && b.target_latex !== 'PENDING';
+    if (hasTarget) row.classList.add('has-target');
     if (b.ignored) row.classList.add('ignored');
     if (state.selectedBands.has(b.id)) row.classList.add('selected');
     if (state.links.some(l => l.band_ids && l.band_ids.includes(b.id))) row.classList.add('linked');
     
     const [x0, y0, x1, y1] = b.bbox || [0, 0, 0, 0];
     const isTyped = b.is_typed || b.source === 'pdf_text';
+    const pdfTextIds = [
+      ...(Array.isArray(b.pdf_text_ids) ? b.pdf_text_ids : []),
+      ...(b.pdf_text_id ? [b.pdf_text_id] : []),
+    ];
     const bandSummary = isTyped
       ? `typed · ${escapeHtml((b.text || '').slice(0, 40))}`
-      : `${(b.stroke_ids || []).length} strokes`;
+      : `${(b.stroke_ids || []).length} strokes` +
+        (pdfTextIds.length ? ` · typed · ${escapeHtml((b.text || '').slice(0, 40))}` : '');
+    const includeMaskCount = (b.gpt_include_polygons || []).length;
+    const excludeMaskCount = (b.gpt_exclude_polygons || []).length;
+    const hasGptMask = includeMaskCount || excludeMaskCount;
+    const maskSummary = hasGptMask
+      ? ` · GPT crop mask${excludeMaskCount ? ` · ${excludeMaskCount} excluded` : ''}`
+      : '';
     
     row.innerHTML = `
       ${renderPolylines(b.polylines || [])}
@@ -1286,6 +1999,7 @@ function renderBandsList() {
         ${b.source ? `· ${escapeHtml(b.source)}` : ''}
         ${b.detector_class ? `· <strong>${escapeHtml(b.detector_class)}</strong>` : ''}
         ${b.detector_conf ? `(${b.detector_conf.toFixed(2)})` : ''}
+        ${escapeHtml(maskSummary)}
       </span>
       <select class="region-kind-select" aria-label="Region kind for ${escapeHtml(b.id)}">
         <option value="text">Text</option><option value="equation">Equation</option>
@@ -1296,28 +2010,49 @@ function renderBandsList() {
               title="${b.ignored ? 'Include in GPT matching' : 'Ignore in GPT matching'}">
         ${b.ignored ? 'Ignored' : 'Ignore'}
       </button>
+      ${hasGptMask ? '<button class="region-action clear-gpt-mask-btn" title="Remove all GPT crop masks">Clear mask</button>' : ''}
       <button class="delete-btn" title="Delete Band">×</button>
+      ${hasTarget ? `
+        <details class="band-target">
+          <summary>GPT TikZ target${b.target_tex_block_id ? ` · source ${escapeHtml(b.target_tex_block_id)}` : ''}</summary>
+          <pre>${escapeHtml(b.target_latex)}</pre>
+        </details>` : ''}
     `;
     row.querySelector('.region-kind-swatch').style.backgroundColor =
       regionKindColor(b.region_kind);
     row.querySelector('.region-kind-select').value = b.region_kind || 'other';
     row.onclick = () => toggleBand(b.id);
+    row.querySelector('.band-target')?.addEventListener('click', event => event.stopPropagation());
     row.querySelector('.region-kind-select').onclick = event => event.stopPropagation();
     row.querySelector('.region-kind-select').onchange = (event) => {
       event.stopPropagation();
+      if (b.region_kind === event.currentTarget.value) return;
+      recordUndo('Change region kind');
       b.region_kind = event.currentTarget.value;
       state.saved = false;
       render();
     };
     row.querySelector('.ignore-region-btn').onclick = (event) => {
       event.stopPropagation();
+      recordUndo(b.ignored ? 'Include region' : 'Ignore region');
       b.ignored = !b.ignored;
       state.saved = false;
       render();
     };
+    row.querySelector('.clear-gpt-mask-btn')?.addEventListener('click', event => {
+      event.stopPropagation();
+      recordUndo('Clear GPT crop mask');
+      delete b.gpt_include_polygons;
+      delete b.gpt_exclude_polygons;
+      delete b.gpt_crop_bbox;
+      state.saved = false;
+      render();
+      showUndoToast('GPT crop mask cleared. Save labels to persist.');
+    });
     
     row.querySelector('.delete-btn').onclick = (e) => {
       e.stopPropagation();
+      recordUndo('Delete region');
       state.bands = state.bands.filter(band => band.id !== b.id);
       state.links = state.links.filter(link => !(link.band_ids || []).includes(b.id));
       state.saved = false;
@@ -1337,6 +2072,7 @@ function renderTexBlocks() {
   for (const b of state.texBlocks) {
     const d = document.createElement('div');
     d.className = 'tex-block ' + b.kind;
+    d.dataset.blockId = b.id;
     if (state.selectedBlocks.has(b.id)) d.classList.add('selected');
     if (state.links.some(l => l.tex_block_ids && l.tex_block_ids.includes(b.id))) d.classList.add('linked');
     
@@ -1436,59 +2172,277 @@ function renderTexBlocks() {
 function renderLinks() {
   const host = document.getElementById('link-rows');
   host.innerHTML = '';
-  if (!state.links.length) {
-    host.innerHTML = '<div style="padding:12px;color:#999">No links yet.</div>';
+  const search = document.getElementById('link-search').value.trim().toLowerCase();
+  const filter = document.getElementById('link-filter').value;
+  document.getElementById('link-count').textContent =
+    `${state.links.length} pair${state.links.length === 1 ? '' : 's'}`;
+
+  if (filter === 'unlinked') {
+    renderUnlinkedEndpoints(host, search);
     return;
   }
-  
-  for (const link of state.links) {
+
+  const links = state.links.filter(link => {
+    const status = linkReviewStatus(link);
+    const isAi = ['GPT', 'AI'].includes(link.type);
+    if (filter === 'gpt' && !isAi) return false;
+    if (['needs_review', 'accepted', 'rejected'].includes(filter) && status !== filter) {
+      return false;
+    }
+    if (!search) return true;
+    const relatedBands = [...relatedLinkBandIds(link)];
+    const searchValues = [
+      link.id,
+      link.type,
+      status,
+      link.meta?.reasoning,
+      link.reasoning,
+      link.target_text,
+      ...relatedBands.flatMap(id => {
+        const band = state.bands.find(candidate => candidate.id === id);
+        return [id, band?.region_kind, band?.target_latex, band?.text];
+      }),
+      ...linkBlockIds(link).flatMap(id => {
+        const block = state.texBlocks.find(candidate => candidate.id === id);
+        return [id, block?.kind, block?.text];
+      }),
+      ...(link.text_ids || []).map(id => {
+        const text = state.pdfTexts.find(candidate => candidate.id === id);
+        return `${id} ${text?.text || ''}`;
+      }),
+    ];
+    return searchValues.some(value => String(value || '').toLowerCase().includes(search));
+  });
+  document.getElementById('link-filter-count').textContent =
+    `${links.length} shown`;
+
+  if (!links.length) {
+    host.innerHTML = `<div class="link-empty">${state.links.length
+      ? 'No pairs match this search or filter.'
+      : 'No linked pairs yet. Select a band and a TeX block, then choose Link.'}</div>`;
+    return;
+  }
+
+  for (const link of links) {
     const row = document.createElement('div');
-    row.className = 'link-row';
+    const status = linkReviewStatus(link);
+    const bandIds = linkBandIds(link);
+    const blockIds = linkBlockIds(link);
+    const textIds = link.text_ids || [];
+    const relatedBands = [...relatedLinkBandIds(link)];
+    const linkedBands = bandIds.map(id => state.bands.find(band => band.id === id));
+    const linkedBlocks = blockIds.map(id => state.texBlocks.find(block => block.id === id));
+    const bandLabels = bandIds.map(id => {
+      const band = state.bands.find(candidate => candidate.id === id);
+      return `${id}${band?.region_kind ? ` · ${band.region_kind}` : ''}`;
+    }).join(', ') || 'No band selected';
+    const blockLabels = blockIds.map(id => {
+      const block = state.texBlocks.find(candidate => candidate.id === id);
+      return `${id}${block?.kind ? ` · ${block.kind}` : ''}`;
+    }).join(', ') || (link.target_text ? `${link.target_type || 'Custom'} target` : 'No TeX block');
+    const textLabels = textIds.map(id => {
+      const text = state.pdfTexts.find(candidate => candidate.id === id);
+      return `${id}${text?.text ? ` · ${text.text.slice(0, 80)}` : ''}`;
+    }).join(', ');
+    const leftPreview = linkedBands.some(Boolean)
+      ? renderPolylines(linkedBands.filter(Boolean).flatMap(band => band.polylines || []), 90, 32, '#2244aa')
+      : textIds.length
+        ? `<span class="unlinked-kind">${textIds.length} typed text item(s)</span>`
+        : '<span class="unlinked-kind">No band preview</span>';
+    const rightPreview = link.target_text
+      || linkedBlocks.filter(Boolean).map(block => block.text || '').join(' ‖ ')
+      || textLabels
+      || 'No linked TeX content';
+    const origin = link.type === 'GPT'
+      ? (link.manually_edited ? 'GPT-4o · corrected' : 'GPT-4o')
+      : link.type === 'AI'
+        ? 'Auto-label'
+        : link.type === 'typed_text'
+          ? 'Typed text'
+          : link.type === 'custom'
+            ? 'Custom'
+            : (link.manually_edited ? 'Manual' : 'Linked');
+    const reviewActions = ['GPT', 'AI'].includes(link.type)
+      ? status === 'needs_review'
+        ? `<button type="button" class="link-accept">Accept</button>
+           <button type="button" class="link-reject danger">Reject</button>`
+        : '<button type="button" class="link-reopen">Review again</button>'
+      : '';
+    const editHtml = bandIds.length && blockIds.length
+      ? `<details class="link-action-menu link-edit-menu" ${state.editingLinkId === link.id ? 'open' : ''}>
+           <summary>Change match</summary>
+           <div class="link-menu-body link-editor">
+             <p>Select the band(s) and TeX block(s) in the workspace. The current endpoints start selected.</p>
+             <p class="link-selection-count">Selected: ${state.selectedBands.size} band(s) · ${state.selectedBlocks.size} block(s)</p>
+             <div class="link-editor-actions">
+               <button type="button" class="link-clear-bands">Clear bands</button>
+               <button type="button" class="link-clear-blocks">Clear TeX blocks</button>
+               <button type="button" class="link-apply-edit">Apply match</button>
+               <button type="button" class="link-cancel-edit">Cancel</button>
+             </div>
+           </div>
+         </details>`
+      : '';
+    const targetEntries = relatedBands.map(id => ({
+      id,
+      band: state.bands.find(candidate => candidate.id === id),
+    })).filter(entry => (
+      typeof entry.band?.target_latex === 'string'
+      && entry.band.target_latex !== 'PENDING'
+      && (!blockIds.length || blockIds.includes(entry.band.target_tex_block_id))
+    ));
+    const targetHtml = targetEntries.length
+      ? `<details class="link-targets">
+           <summary>Generated TikZ target(s) · ${targetEntries.length}</summary>
+           ${targetEntries.map(entry => `
+             <strong>${escapeHtml(entry.id)}</strong>
+             <pre>${escapeHtml(entry.band.target_latex)}</pre>
+           `).join('')}
+         </details>`
+      : '';
+    const reasoning = link.meta?.reasoning || link.reasoning;
+    const reasoningHtml = reasoning
+      ? `<details class="link-reasoning">
+           <summary>Why GPT linked this</summary>
+           <p>${escapeHtml(reasoning)}</p>
+         </details>`
+      : '';
+    const canClearTargets = link.type === 'GPT' && targetEntries.length > 0;
 
-    if (link.type === 'GPT' && link.meta && link.meta.reasoning) {
-      row.dataset.reasoning = link.meta.reasoning;
-      row.setAttribute('aria-label', 'GPT reasoning: ' + link.meta.reasoning);
-    }
-
-    let leftPreview = "";
-    let rightPreview = "";
-    let tagHtml = "";
-
-    const blockIds = link.tex_block_ids || (link.block_id ? [link.block_id] : []);
-    const bandIds = link.band_ids || (link.band_id ? [link.band_id] : []);
-
-    if (link.type === 'custom') {
-       
-    } else if (link.type === 'typed_text') {
-       
-    } else {
-       const bands = bandIds.map(id => state.bands.find(b => b.id === id)).filter(Boolean);
-       if (bands.length > 0) {
-           leftPreview = renderPolylines(bands.flatMap(b => b.polylines), 90, 28, '#2244aa');
-       } else {
-           leftPreview = "<span style='color:#c00; font-size:10px'>[No Band]</span>";
-       }
-       
-       rightPreview = blockIds.map(id => {
-           const b = state.texBlocks.find(x => x.id === id);
-           return b && b.text ? b.text.slice(0, 80) : `[Missing Block]`;
-       }).join(' ‖ ');
-       
-       if (!rightPreview) rightPreview = "<span style='color:#c00; font-size:10px'>[No Block]</span>";
-       
-       tagHtml = `<span style="font-size:10px; font-weight:bold; padding:2px 6px; border-radius:3px; color:#333; background:#eee;">LINK</span>`;
-    }
-
-    const plainRightPreview = rightPreview.replace(/<[^>]*>?/gm, '');
-
+    row.className = `link-row${status === 'rejected' ? ' is-rejected' : ''}`;
+    row.classList.toggle('is-selected', state.editingLinkId === link.id);
     row.innerHTML = `
-      <span class="band-preview">${leftPreview}</span>
-      <span class="link-id">${link.id || 'link'}</span>
-      ${tagHtml}
-      <div class="tex-preview" title="${escapeHtml(plainRightPreview)}">${escapeHtml(rightPreview)}</div>
-      <button class="danger" style="padding:2px 8px; font-size:11px; cursor:pointer;">delete</button>
+      <div class="link-main-preview">
+        <button type="button" class="link-open" aria-label="Open linked pair ${escapeHtml(link.id || '')}">
+          <span class="band-preview">${leftPreview}</span>
+          <span class="link-main-preview">
+            <span class="link-head">
+              <span class="link-id">${escapeHtml(link.id || 'pair')}</span>
+              <span class="link-badge">${escapeHtml(origin)}</span>
+              <span class="link-badge ${status}">${escapeHtml(status.replace('_', ' '))}</span>
+            </span>
+            <span class="link-endpoints">
+              <span>Band(s):</span><code>${escapeHtml(bandLabels)}</code>
+              <span>→ TeX:</span><code>${escapeHtml(blockLabels)}</code>
+            </span>
+            <span class="tex-preview" title="${escapeHtml(rightPreview)}">${escapeHtml(rightPreview.slice(0, 220))}</span>
+          </span>
+        </button>
+      </div>
+      <div class="link-actions">
+        ${reviewActions}
+        ${editHtml}
+        <details class="link-action-menu unlink-menu">
+          <summary>Unlink</summary>
+          <div class="link-menu-body">
+            <p>This removes the pair, not its bands or TeX blocks.</p>
+            <button type="button" data-unlink="keep">
+              ${canClearTargets ? 'Unlink pair · keep target' : 'Unlink pair'}
+            </button>
+            ${canClearTargets
+              ? `<button type="button" class="danger" data-unlink="clear">Unlink + clear generated target(s)</button>`
+              : ''}
+          </div>
+        </details>
+      </div>
+      ${targetHtml}
+      ${reasoningHtml}
     `;
-    row.querySelector('button').onclick = () => deleteLink(link.id);
+    row.dataset.linkId = link.id || '';
+    row.querySelector('.link-open').onclick = () => openLinkedPair(link);
+    row.querySelector('.link-accept')?.addEventListener('click', () => markLinkReview(link.id, 'accepted'));
+    row.querySelector('.link-reject')?.addEventListener('click', () => markLinkReview(link.id, 'rejected'));
+    row.querySelector('.link-reopen')?.addEventListener('click', () => markLinkReview(link.id, 'needs_review'));
+    const editMenu = row.querySelector('.link-edit-menu');
+    editMenu?.querySelector('summary').addEventListener('click', event => {
+      event.preventDefault();
+      if (state.editingLinkId === link.id) cancelLinkEdit();
+      else beginLinkEdit(link.id);
+    });
+    row.querySelector('.link-clear-bands')?.addEventListener('click', () => clearLinkEditSelection('band'));
+    row.querySelector('.link-clear-blocks')?.addEventListener('click', () => clearLinkEditSelection('block'));
+    row.querySelector('.link-apply-edit')?.addEventListener('click', () => applyLinkEdit(link.id));
+    row.querySelector('.link-cancel-edit')?.addEventListener('click', cancelLinkEdit);
+    row.querySelector('[data-unlink="keep"]').onclick = () => unlinkLink(link.id);
+    row.querySelector('[data-unlink="clear"]')?.addEventListener('click', () => unlinkLink(link.id, true));
+    host.appendChild(row);
+  }
+}
+
+function relatedLinkBandIds(link) {
+  const result = new Set(linkBandIds(link));
+  const pending = [...result];
+  while (pending.length) {
+    const band = state.bands.find(candidate => candidate.id === pending.pop());
+    for (const childId of band?.contained_band_ids || []) {
+      if (!result.has(childId)) {
+        result.add(childId);
+        pending.push(childId);
+      }
+    }
+  }
+  return result;
+}
+
+function renderUnlinkedEndpoints(host, search) {
+  const linkedBandIds = new Set([
+    ...state.links.flatMap(linkBandIds),
+    ...state.bands
+      .filter(band => band.target_tex_block_id && band.target_latex && band.target_latex !== 'PENDING')
+      .map(band => band.id),
+  ]);
+  const linkedBlockIds = new Set([
+    ...state.links.flatMap(linkBlockIds),
+    ...state.bands
+      .filter(band => band.target_tex_block_id && band.target_latex && band.target_latex !== 'PENDING')
+      .map(band => band.target_tex_block_id),
+  ]);
+  const endpoints = [
+    ...state.bands.filter(band => !linkedBandIds.has(band.id)).map(band => ({
+      kind: 'band',
+      id: band.id,
+      label: `${band.id} · ${band.region_kind || 'other'} · ${(band.stroke_ids || []).length} strokes`,
+      preview: renderPolylines(band.polylines || [], 90, 32, '#2244aa'),
+      searchText: `${band.id} ${band.region_kind || ''} ${band.target_latex || ''} ${band.text || ''}`,
+    })),
+    ...state.texBlocks.filter(block => !linkedBlockIds.has(block.id)).map(block => ({
+      kind: 'block',
+      id: block.id,
+      label: `${block.id} · ${block.kind}`,
+      preview: `<span class="tex-preview">${escapeHtml((block.text || '').slice(0, 220))}</span>`,
+      searchText: `${block.id} ${block.kind} ${block.text || ''}`,
+    })),
+  ].filter(endpoint => endpoint.searchText.toLowerCase().includes(search));
+  document.getElementById('link-filter-count').textContent =
+    `${endpoints.length} endpoint${endpoints.length === 1 ? '' : 's'}`;
+  if (!endpoints.length) {
+    host.innerHTML = '<div class="link-empty">No unlinked bands or TeX blocks match this search.</div>';
+    return;
+  }
+  const instruction = document.createElement('div');
+  instruction.className = 'link-empty';
+  instruction.textContent = 'Select an endpoint here, then select its counterpart in the workspace and choose Link.';
+  host.appendChild(instruction);
+  for (const endpoint of endpoints) {
+    const row = document.createElement('div');
+    row.className = 'link-row unlinked-row';
+    const selected = endpoint.kind === 'band'
+      ? state.selectedBands.has(endpoint.id)
+      : state.selectedBlocks.has(endpoint.id);
+    row.innerHTML = `
+      <button type="button" class="link-open unlinked-open">
+        <span class="band-preview">${endpoint.preview}</span>
+        <span class="link-main-preview">
+          <span class="link-head">
+            <span class="link-badge">${endpoint.kind === 'band' ? 'Unlinked band' : 'Unlinked TeX block'}</span>
+            ${selected ? '<span class="link-badge accepted">Selected</span>' : ''}
+          </span>
+          <span class="link-endpoints"><code>${escapeHtml(endpoint.label)}</code></span>
+        </span>
+      </button>
+      <span class="unlinked-kind">Select to pair</span>
+    `;
+    row.querySelector('button').onclick = () => selectUnlinkedEndpoint(endpoint.kind, endpoint.id);
     host.appendChild(row);
   }
 }
@@ -1497,22 +2451,34 @@ function updateToolbar() {
   const btnInk = document.getElementById('link-btn');
   const btnText = document.getElementById('link-text-btn');
   const btnCustom = document.getElementById('link-custom-btn');
+  const btnPdfTextBands = document.getElementById('add-pdf-text-bands-btn');
+  const btnMerge = document.getElementById('merge-bands-btn');
+  const undoButton = document.getElementById('undo-btn');
   
   btnInk.disabled = !(state.selectedBands.size && state.selectedBlocks.size);
   btnText.disabled = !(state.selectedTexts.size && state.selectedBlocks.size);
   btnCustom.disabled = !(state.selectedBands.size);
+  btnPdfTextBands.disabled = state.selectedTexts.size === 0;
+  btnMerge.disabled = state.selectedBands.size + state.selectedTexts.size < 2;
+  undoButton.disabled = state.undoStack.length === 0;
+  const lastUndo = state.undoStack[state.undoStack.length - 1];
+  undoButton.title = lastUndo ? `Undo ${lastUndo.label} (Ctrl/Cmd+Z)` : 'Nothing to undo';
 
   const drawButton = document.getElementById('toggle-draw-btn');
   drawButton.classList.toggle('active-tool', state.isDrawingMode);
+  const drawAction = state.drawMode === 'exclude'
+    ? 'Exclude Area'
+    : `Draw ${state.drawMode === 'box' ? 'Box' : 'Lasso'}`;
   drawButton.querySelector('.tool-label').textContent =
-    `Draw Box: ${state.isDrawingMode ? 'ON' : 'OFF'}`;
+    `${drawAction}: ${state.isDrawingMode ? 'ON' : 'OFF'}`;
+  drawButton.title = `${state.isDrawingMode ? 'Stop' : 'Start'} ${drawAction.toLowerCase()}`;
+  drawButton.setAttribute('aria-label', drawButton.title);
   drawButton.setAttribute('aria-pressed', String(state.isDrawingMode));
   document.getElementById('zoom-level').textContent = `${Math.round(state.zoomLevel * 100)}%`;
   
   document.getElementById('status').textContent =
     `${state.links.length} links · ` +
     `${state.selectedBands.size} bands, ${state.selectedTexts.size} texts, ${state.selectedBlocks.size} blocks selected` +
-    (state.splitTargetBandId ? ' · draw a box to split the selected region' : '') +
     (state.proposalDiagnostics
       ? ` · ${state.proposalDiagnostics.kraken_detections} text lines / ${state.proposalDiagnostics.yolo_used} YOLO regions`
       : '') +
@@ -1553,6 +2519,7 @@ async function runAutoLabel() {
       return;
     }
     
+    recordUndo('Run auto-label');
     state.bands = data.bands || [];
     state.texBlocks = data.tex_blocks || [];
     state.detectorDetections = data.detector_detections || [];
@@ -1567,7 +2534,9 @@ async function runAutoLabel() {
       id: 'ai_link_' + i,
       band_ids: l.band_id ? [l.band_id] : [],
       tex_block_ids: l.block_id ? [l.block_id] : [],
-      type: 'AI'
+      type: 'AI',
+      review_status: 'needs_review',
+      meta: { reasoning: l.reasoning }
     }));
 
     state.saved = true;
@@ -1581,7 +2550,20 @@ async function runAutoLabel() {
   }
 }
 
-async function runGptMatch() {
+function bandAlreadyMatchedForGpt(band) {
+  const relatedLinks = state.links.filter(link => linkBandIds(link).includes(band.id));
+  if (relatedLinks.some(link => linkReviewStatus(link) !== 'rejected')) return true;
+  if (relatedLinks.length) return false;
+  return typeof band.target_latex === 'string'
+    && band.target_latex.trim() !== ''
+    && band.target_latex.trim().toUpperCase() !== 'PENDING';
+}
+
+function gptLinkKey(link) {
+  return `${[...linkBandIds(link)].sort().join('\u001f')}|${[...linkBlockIds(link)].sort().join('\u001f')}`;
+}
+
+async function runGptMatch(onlyUnmatched = false) {
   if (!state.key) return;
 
   const activeBands = state.bands.filter(band => !band.ignored);
@@ -1590,19 +2572,46 @@ async function runGptMatch() {
     return;
   }
 
-  const btn = document.getElementById('gpt-match-btn');
+  const unmatchedBandIds = onlyUnmatched
+    ? activeBands
+        .filter(band => !bandAlreadyMatchedForGpt(band))
+        .map(band => band.id)
+    : [];
+  if (onlyUnmatched && !unmatchedBandIds.length) {
+    alert('There are no unmatched bands or pending region targets in this course.');
+    return;
+  }
+
+  const btn = document.getElementById(
+    onlyUnmatched ? 'gpt-unmatched-btn' : 'gpt-match-btn',
+  );
+  const allMatchButtons = [
+    document.getElementById('gpt-match-btn'),
+    document.getElementById('gpt-unmatched-btn'),
+  ];
   const label = btn.querySelector('.tool-label');
   const originalText = label.textContent;
-  label.textContent = "Matching... (This may take 10s)";
-  btn.disabled = true;
+  label.textContent = onlyUnmatched
+    ? 'Matching remaining...'
+    : 'Matching... (This may take 10s)';
+  allMatchButtons.forEach(button => { button.disabled = true; });
 
   try {
+    await saveLabels();
+
     const r = await fetch(`/api/courses/${encodeURIComponent(state.key)}/gpt_associate`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         bands: activeBands,
-        tex_blocks: state.texBlocks
+        tex_blocks: state.texBlocks,
+        links: state.links,
+        ...(onlyUnmatched
+          ? {
+              only_unmatched: true,
+              unmatched_band_ids: unmatchedBandIds,
+            }
+          : {}),
       })
     });
 
@@ -1614,32 +2623,110 @@ async function runGptMatch() {
 
     const data = await r.json();
 
-    if (data.links && data.links.length > 0) {
-      state.links.push(...data.links);
+    const links = Array.isArray(data.links)
+      ? data.links.map(link => ({
+          ...link,
+          review_status: link.review_status || 'needs_review',
+        }))
+      : [];
+    const targets = Array.isArray(data.targets) ? data.targets : [];
+    const existingLinkKeys = new Set(
+      state.links
+        .filter(link => linkReviewStatus(link) !== 'rejected')
+        .map(gptLinkKey),
+    );
+    const unduplicatedLinks = links.filter(link => {
+      const key = gptLinkKey(link);
+      if (existingLinkKeys.has(key)) return false;
+      existingLinkKeys.add(key);
+      return true;
+    });
+    const newLinks = normalizeUniqueLinkIds(
+      unduplicatedLinks,
+      state.links,
+    ).links;
+    const unmatchedIds = new Set(unmatchedBandIds);
+    const targetUpdates = targets.filter(target => {
+      if (onlyUnmatched && !unmatchedIds.has(target.band_id)) return false;
+      const band = state.bands.find(candidate => candidate.id === target.band_id);
+      return band
+        && typeof target.target_latex === 'string'
+        && (
+          band.target_latex !== target.target_latex
+          || band.target_tex_block_id !== target.tex_block_id
+        );
+    });
+    if (newLinks.length > 0 || targetUpdates.length > 0) {
+      recordUndo('Add GPT matches');
+      state.links.push(...newLinks);
+      for (const target of targetUpdates) {
+        const band = state.bands.find(candidate => candidate.id === target.band_id);
+        if (!band || typeof target.target_latex !== 'string') continue;
+        band.target_latex = target.target_latex;
+        band.target_tex_block_id = target.tex_block_id;
+      }
       state.saved = false;
       render();
-    } else {
-      alert("GPT-4o could not find any matches.");
+      await saveLabels();
+    } else if (!data.decomposition_warnings?.length) {
+      alert(
+        onlyUnmatched
+          ? 'GPT-4o found no matches among the remaining bands.'
+          : 'GPT-4o could not find any matches.',
+      );
+    }
+    if (data.decomposition_warnings?.length) {
+      alert(
+        (onlyUnmatched
+          ? 'Some remaining regions could not be fully decomposed:\n'
+          : 'Some TikZ groups were linked, but complete code targets were not saved:\n') +
+        data.decomposition_warnings.join("\n")
+      );
     }
 
   } catch (err) {
-    alert("Network error: " + err.message);
+    alert("GPT matching or saving failed: " + err.message);
   } finally {
     label.textContent = originalText;
-    btn.disabled = false;
+    allMatchButtons.forEach(button => { button.disabled = false; });
   }
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('course-select').onchange = e => loadCourse(e.target.value);
-  document.getElementById('save-btn').onclick   = saveLabels;
+  document.getElementById('save-btn').onclick = async () => {
+    try {
+      await saveLabels();
+    } catch (error) {
+      alert("Save failed: " + error.message);
+    }
+  };
+  document.getElementById('undo-btn').onclick   = undoLastAction;
   document.getElementById('link-btn').onclick   = createLink;
   document.getElementById('link-custom-btn').onclick = createCustomLink;
-  document.getElementById('gpt-match-btn').onclick = runGptMatch;
+  document.getElementById('gpt-match-btn').onclick = () => runGptMatch(false);
+  document.getElementById('gpt-unmatched-btn').onclick = () => runGptMatch(true);
   document.getElementById('link-text-btn').onclick = createTextLink;
   document.getElementById('clear-sel-btn').onclick = clearSelection;
+  document.getElementById('add-pdf-text-bands-btn').onclick = addSelectedPdfTextBands;
   document.getElementById('merge-bands-btn').onclick = mergeSelectedBands;
-  document.getElementById('split-band-btn').onclick = startBandSplit;
+  document.getElementById('link-search').addEventListener('input', renderLinks);
+  document.getElementById('link-filter').addEventListener('change', renderLinks);
+  document.getElementById('action-toast-undo').onclick = undoLastAction;
+  document.getElementById('action-toast-dismiss').onclick = hideActionToast;
+  document.addEventListener('keydown', event => {
+    const target = event.target;
+    const isEditingText = target.isContentEditable
+      || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+    const isUndoShortcut = (event.ctrlKey || event.metaKey)
+      && event.key.toLowerCase() === 'z' && !event.shiftKey;
+    if (isUndoShortcut && !isEditingText) {
+      if (state.undoStack.length) {
+        event.preventDefault();
+        undoLastAction();
+      }
+    }
+  });
   document.getElementById('show-detector-boxes').onchange = renderPDF;
   document.getElementById('pdf-img').onload = renderPDF;
   window.addEventListener('resize', renderPDF);

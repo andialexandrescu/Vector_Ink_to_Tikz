@@ -1,15 +1,20 @@
 data/finetuning/pdf/*
 data/finetuning/inkml/*
 data/finetuning/tex/*
+data/training_pairs/*
 
 !data/finetuning/pdf/.gitkeep
 !data/finetuning/inkml/.gitkeep
 !data/finetuning/tex/.gitkeep
+!data/training_pairs/.gitkeep
 
 scripts/labeler/__pycache__/*
 scripts/labeler/cache/*
 scripts/labeler/labels/*
 
 notebooks/output/*
+notebooks/test.ipynb
 
+.env
+scripts/labeler/.env
 .env
